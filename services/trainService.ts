@@ -46,11 +46,14 @@ class TrainService {
         const trains = await response.json();
         const mapped = trains.map((t: any) => ({
           ...t,
+          number: t.trainNumber, // Compatibility for older frontend parts
+          name: t.trainName,
           type: t.type === 'FAST_PASSENGER' ? 'PASSENGER' : t.type,
-          points: (t.points || []).map((p: any) => ({
+          points: (t.stops || []).map((p: any) => ({
             ...p,
-            arrivalTime: new Date(p.arrivalTime),
-            departureTime: new Date(p.departureTime),
+            stationId: p.stationCode, // Compatibility
+            arrivalTime: new Date(p.arrival.includes(':') ? `2026-03-22T${p.arrival}:00` : p.arrival),
+            departureTime: new Date(p.departure.includes(':') ? `2026-03-22T${p.departure}:00` : p.departure),
           })),
         }));
         this.memoryCache = mapped;
@@ -62,14 +65,33 @@ class TrainService {
     return this.getLocalData();
   }
 
-  async saveTrain(train: TrainPath): Promise<void> {
+  async saveTrain(train: any): Promise<void> {
     this.updateLocalStorage(train);
 
     if (this.serverAvailable) {
-      fetch(`${this.apiUrl}/api/trains/${train.id}`, {
-        method: "PUT",
+      // Compatibility mapping
+      const payload = {
+        trainNumber: train.number || train.trainNumber,
+        trainName: train.name || train.trainName,
+        type: train.type,
+        priority: train.priority?.toString() || 'P5',
+        direction: train.direction,
+        daysOfService: train.daysOfService || train.days_of_service,
+        stops: (train.stops || train.points || []).map((p: any) => ({
+          stationCode: p.stationCode || p.stationId?.split('_')[0] || 'UNK',
+          stationName: p.stationName || 'Unknown',
+          arrival: typeof p.arrivalTime === 'string' ? p.arrivalTime : (p.arrivalTime instanceof Date ? p.arrivalTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : '00:00'),
+          departure: typeof p.departureTime === 'string' ? p.departureTime : (p.departureTime instanceof Date ? p.departureTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : '00:00'),
+          day: p.day || p.runtime_day_offset + 1 || 1,
+          sequence: p.sequence || p.index || 0
+        })),
+        color: train.color
+      };
+
+      fetch(`${this.apiUrl}/api/trains`, {
+        method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(train),
+        body: JSON.stringify(payload),
       }).catch(err => console.warn("Sync failed", err));
     }
   }

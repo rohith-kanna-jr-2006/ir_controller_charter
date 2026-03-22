@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { TrainPath, TrainType, Station, SchedulePoint, ChartConfig } from '../types';
+import { TrainPath, TrainType, Station, Stop, ChartConfig } from '../types';
 import { TRAIN_PRIORITY_MAP, DIVISIONS } from '../constants';
 import { extractTextFromPdfFile, parseTimetableText } from '../services/pdfExtractor';
 
@@ -158,14 +158,14 @@ const parseDaysOfService = (daysStr: any): number[] => {
 const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, onUpdate, stations, chartDate, initialTrain, startTab }) => {
   const [isMinimized, setIsMinimized] = useState(false);
   const [activeTab, setActiveTab] = useState<'MANUAL' | 'IMPORT' | 'EXTRACT' | 'REVIEW'>('MANUAL');
-  const [number, setNumber] = useState('');
-  const [name, setName] = useState('');
+  const [trainNumber, setTrainNumber] = useState('');
+  const [trainName, setTrainName] = useState('');
   const [type, setType] = useState<TrainType>(TrainType.VANDE_BHARAT);
   const [color, setColor] = useState(TYPE_COLORS[TrainType.VANDE_BHARAT]);
-  const [priority, setPriority] = useState<number>(TRAIN_PRIORITY_MAP[TrainType.VANDE_BHARAT]);
+  const [priority, setPriority] = useState<string>(TRAIN_PRIORITY_MAP[TrainType.VANDE_BHARAT]);
   const [daysOfService, setDaysOfService] = useState<number[]>([0, 1, 2, 3, 4, 5, 6]);
   const [bulkText, setBulkText] = useState('');
-  const [points, setPoints] = useState<UIStop[]>([]);
+  const [stops, setStops] = useState<UIStop[]>([]);
   const [detectedTrains, setDetectedTrains] = useState<TrainPath[]>([]);
   const [expandedReviewTrainId, setExpandedReviewTrainId] = useState<string | null>(null);
   const [autoSaveToServer, setAutoSaveToServer] = useState<boolean>(true);
@@ -190,17 +190,17 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
   useEffect(() => {
     if (isOpen) {
       if (initialTrain) {
-        setNumber(initialTrain.number || '');
-        setName(initialTrain.name || '');
-        setType(initialTrain.type || TrainType.EXPRESS);
-        setColor(initialTrain.color || TYPE_COLORS[initialTrain.type || TrainType.EXPRESS]);
-        setPriority(initialTrain.priority || TRAIN_PRIORITY_MAP[initialTrain.type || TrainType.EXPRESS]);
+        setTrainNumber(initialTrain.trainNumber || '');
+        setTrainName(initialTrain.trainName || '');
+        setType((initialTrain.type as TrainType) || TrainType.EXPRESS);
+        setColor(initialTrain.color || TYPE_COLORS[(initialTrain.type as TrainType) || TrainType.EXPRESS]);
+        setPriority(initialTrain.priority || TRAIN_PRIORITY_MAP[(initialTrain.type as TrainType) || TrainType.EXPRESS]);
         setDaysOfService([...(initialTrain.daysOfService || [0, 1, 2, 3, 4, 5, 6])]);
 
         const [y, m, d] = chartDate.split('-').map(Number);
         const chartBase = new Date(y, m - 1, d);
 
-        setPoints((initialTrain.points || []).map(p => {
+        setStops((initialTrain.stops || []).map(p => {
           const stn = findStationGlobally(p.stationId);
           const pDate = new Date(p.arrivalTime);
           const diffTime = pDate.getTime() - chartBase.getTime();
@@ -216,11 +216,11 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
         }));
         setActiveTab('MANUAL');
       } else {
-        setNumber(''); setName('');
+        setTrainNumber(''); setTrainName('');
         const defaultType = TrainType.VANDE_BHARAT;
         setType(defaultType); setColor(TYPE_COLORS[defaultType]); setPriority(TRAIN_PRIORITY_MAP[defaultType]);
         setDaysOfService([0, 1, 2, 3, 4, 5, 6]);
-        setPoints([{ stationId: stations[0]?.id || '', codeInput: stations[0]?.code || '', dayOffset: 0, arrivalTime: '08:00', departureTime: '08:05' }]);
+        setStops([{ stationId: stations[0]?.id || '', codeInput: stations[0]?.code || '', dayOffset: 0, arrivalTime: '08:00', departureTime: '08:05' }]);
         setActiveTab(startTab || 'MANUAL');
       }
       setDetectedTrains([]);
@@ -231,7 +231,7 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
     setType(newType); setPriority(TRAIN_PRIORITY_MAP[newType]); setColor(TYPE_COLORS[newType]);
   };
 
-  const handlePriorityChange = (newPriority: number) => {
+  const handlePriorityChange = (newPriority: string) => {
     setPriority(newPriority);
   };
 
@@ -244,24 +244,24 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
   };
 
   const handleCodeChange = (index: number, code: string) => {
-    const newPoints = [...points];
-    newPoints[index].codeInput = code.toUpperCase();
+    const newStops = [...stops];
+    newStops[index].codeInput = code.toUpperCase();
     const station = findStationByCode(code, stations);
     if (station) {
-      newPoints[index].stationId = station.id;
-      newPoints[index].codeInput = station.code; // normalize exact code
+      newStops[index].stationId = station.id;
+      newStops[index].codeInput = station.code; // normalize exact code
     }
-    setPoints(newPoints);
+    setStops(newStops);
   };
 
   const movePoint = (index: number, direction: -1 | 1) => {
-    const np = [...points];
+    const np = [...stops];
     const target = index + direction;
     if (target < 0 || target >= np.length) return;
     const temp = np[target];
     np[target] = np[index];
     np[index] = temp;
-    setPoints(np);
+    setStops(np);
   };
 
   const processFiles = async (files: FileList) => {
@@ -389,46 +389,28 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
       const [y, m, d] = chartDate.split('-').map(Number);
       const tempTrain: TrainPath = {
         id: `M-${Date.now()}`,
-        number: 'MANUAL',
-        name: 'Manual Text Input',
+        trainNumber: 'MANUAL',
+        trainName: 'Manual Text Input',
         type: TrainType.EXPRESS,
         color: TYPE_COLORS[TrainType.EXPRESS],
         priority: TRAIN_PRIORITY_MAP[TrainType.EXPRESS],
-        points: newPoints.map(p => ({
-          stationId: p.stationId,
-          stationName: p.stationName,
-          index: p.index,
-          arrivalTime: new Date(y, m-1, d, parseInt(p.arrivalTime.split(':')[0]), parseInt(p.arrivalTime.split(':')[1])),
-          departureTime: new Date(y, m-1, d, parseInt(p.departureTime.split(':')[0]), parseInt(p.departureTime.split(':')[1])),
-          runtime_day_offset: p.dayOffset,
-          timetable_day: p.timetable_day,
-          actual_day: p.actual_day,
-          time: p.time,
-          absolute_time: (p.dayOffset * 1440) + (parseInt(p.arrivalTime.split(':')[0]) * 60) + parseInt(p.arrivalTime.split(':')[1]),
-          absolute_departure_time: (p.dayOffset * 1440) + (parseInt(p.departureTime.split(':')[0]) * 60) + parseInt(p.departureTime.split(':')[1])
-        })),
         stops: newPoints.map(p => ({
           stationId: p.stationId,
+          stationCode: p.codeInput,
           stationName: p.stationName,
-          index: p.index,
+          arrival: p.arrivalTime,
+          departure: p.departureTime,
+          day: p.dayOffset + 1,
+          sequence: p.index,
           arrivalTime: new Date(y, m-1, d, parseInt(p.arrivalTime.split(':')[0]), parseInt(p.arrivalTime.split(':')[1])),
-          departureTime: new Date(y, m-1, d, parseInt(p.departureTime.split(':')[0]), parseInt(p.departureTime.split(':')[1])),
-          runtime_day_offset: p.dayOffset,
-          timetable_day: p.timetable_day,
-          actual_day: p.actual_day,
-          time: p.time,
-          absolute_time: (p.dayOffset * 1440) + (parseInt(p.arrivalTime.split(':')[0]) * 60) + parseInt(p.arrivalTime.split(':')[1]),
-          absolute_departure_time: (p.dayOffset * 1440) + (parseInt(p.departureTime.split(':')[0]) * 60) + parseInt(p.departureTime.split(':')[1])
+          departureTime: new Date(y, m-1, d, parseInt(p.departureTime.split(':')[0]), parseInt(p.departureTime.split(':')[1]))
         })),
-        timetable: [], // Will be filled in Review
-        days_normalized: [...daysOfService],
-        days_of_service: [...daysOfService],
         daysOfService: [...daysOfService]
       };
 
-      tempTrain.points.forEach(p => {
-        p.arrivalTime.setDate(p.arrivalTime.getDate() + (p.runtime_day_offset || 0));
-        p.departureTime.setDate(p.departureTime.getDate() + (p.runtime_day_offset || 0));
+      tempTrain.stops.forEach(p => {
+        p.arrivalTime.setDate(p.arrivalTime.getDate() + ((p.day || 1) - 1));
+        p.departureTime.setDate(p.departureTime.getDate() + ((p.day || 1) - 1));
       });
 
       setDetectedTrains([...detectedTrains, tempTrain]);
@@ -492,35 +474,17 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
       });
 
       const normalizedDays = parseDaysOfService(t.daysOfService || 'Daily');
-      const finalPoints = mappedPoints;
+      const finalStops = mappedPoints;
 
-      const trainNumber = (t.number || '00000').toString().trim();
+      const trainNumberResult = (t.number || '00000').toString().trim();
       return {
-        id: `T-${trainNumber.toUpperCase()}`,
-        number: trainNumber,
-        name: t.name || 'Extracted Service',
+        id: `T-${trainNumberResult.toUpperCase()}`,
+        trainNumber: trainNumberResult,
+        trainName: t.name || 'Extracted Service',
         type: trainTypeKey,
         color: TYPE_COLORS[trainTypeKey],
         priority: TRAIN_PRIORITY_MAP[trainTypeKey],
-        points: finalPoints,
-        stops: finalPoints,
-        data: { stops: finalPoints }, // Level 1 nesting
-        train: { stops: finalPoints }, // Level 2 nesting
-        path: { stops: finalPoints }, // Level 3 nesting (as suggested)
-        timetable: mappedPoints.map(p => ({
-          stationId: p.stationId,
-          stationName: p.stationName,
-          index: p.index,
-          arrivalTime: p.arrivalTime,
-          departureTime: p.departureTime,
-          runtime_day_offset: p.runtime_day_offset,
-          timetable_day: (p as any).timetable_day,
-          actual_day: (p as any).actual_day,
-          time: (p as any).time
-        })),
-        days_raw: (t.daysOfService || 'Daily').toString(),
-        days_normalized: normalizedDays,
-        days_of_service: normalizedDays,
+        stops: finalStops,
         daysOfService: normalizedDays
       } as any;
     });
@@ -546,11 +510,8 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    // Relaxed validation: Allow if we have at least numeric inputs even if missing name
-    if (points.length === 0) return;
-
     const [y, m, d] = chartDate.split('-').map(Number);
-    const formatted = points.map(p => {
+    const formatted = stops.map(p => {
       const [ah, am] = (p.arrivalTime || "00:00").split(':').map(Number);
       const [dh, dm] = (p.departureTime || "00:00").split(':').map(Number);
 
@@ -560,33 +521,28 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
       const departureDate = new Date(y, m - 1, d, dh, dm);
       departureDate.setDate(departureDate.getDate() + (p.dayOffset || 0));
 
-      const absoluteArrival = ((p.dayOffset || 0) * 1440) + (ah * 60) + am;
-      const absoluteDeparture = ((p.dayOffset || 0) * 1440) + (dh * 60) + dm;
-
       return {
         stationId: p.stationId,
+        stationCode: p.codeInput,
+        stationName: findStationGlobally(p.stationId)?.name || p.codeInput,
+        arrival: p.arrivalTime,
+        departure: p.departureTime,
+        day: (p.dayOffset || 0) + 1,
+        sequence: 0, // Will be set by server
         arrivalTime: arrivalDate,
         departureTime: departureDate,
-        runtime_day_offset: p.dayOffset || 0,
-        absolute_time: absoluteArrival,
-        absolute_departure_time: absoluteDeparture
       };
     });
 
-    const trainId = initialTrain ? initialTrain.id : `T-${(number || Date.now()).toString().trim().toUpperCase()}`;
+    const trainId = initialTrain ? initialTrain.id : `T-${(trainNumber || Date.now()).toString().trim().toUpperCase()}`;
 
     const trainData: TrainPath = {
       id: trainId,
-      number: (number || '00000').toString().trim(),
-      name: name || 'Manual Entry', 
+      trainNumber: (trainNumber || '00000').toString().trim(),
+      trainName: trainName || 'Manual Entry', 
       type, color, priority, 
-      points: formatted,
-      stops: formatted,
-      timetable: formatted,
-      days_raw: initialTrain?.days_raw || (daysOfService.length === 7 ? 'Daily' : daysOfService.map(d => DAYS.find(day => day.value === d)?.label).join(',')),
-      days_normalized: [...daysOfService].sort(),
-      days_of_service: [...daysOfService].sort(),
-      daysOfService: [...daysOfService].sort()
+      stops: formatted as any,
+      daysOfService: [...daysOfService].sort(),
     };
     if (initialTrain && onUpdate) onUpdate(trainData);
     else onAdd(trainData, { saveToServer: autoSaveToServer });
@@ -712,10 +668,10 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                         <div className="p-4 flex items-center justify-between group hover:border-amber-300 transition-all cursor-pointer" onClick={() => setExpandedReviewTrainId(isExpanded ? null : t.id)}>
                           <div className="flex items-center gap-4">
                             <div className="w-10 h-10 rounded-xl flex items-center justify-center font-black text-white shadow-lg" style={{ backgroundColor: t.color }}>
-                              {t.number.substring(0, 2)}
+                              {t.trainNumber.substring(0, 2)}
                             </div>
                             <div>
-                              <h5 className="font-black text-sm text-slate-800 tracking-tight">{t.number} - {t.name}</h5>
+                              <h5 className="font-black text-sm text-slate-800 tracking-tight">{t.trainNumber} - {t.trainName}</h5>
                               <div className="flex gap-2 mt-1">
                                 <span className="text-[9px] font-black px-1.5 py-0.5 bg-slate-100 rounded-md text-slate-500 uppercase">{t.type}</span>
                                 <span className="text-[9px] font-black px-1.5 py-0.5 bg-indigo-50 rounded-md text-indigo-600 uppercase">{t.stops?.length || 0} STOPS</span>
@@ -730,18 +686,18 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                               type="button" 
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setNumber(t.number);
-                                setName(t.name);
-                                setType(t.type);
-                                setColor(t.color);
+                                setTrainNumber(t.trainNumber);
+                                setTrainName(t.trainName);
+                                setType(t.type as TrainType);
+                                setColor(t.color || '#000000');
                                 setPriority(t.priority);
                                 setDaysOfService([...(t.daysOfService || [0, 1, 2, 3, 4, 5, 6])]);
-                                setPoints(t.points.map(p => {
+                                setStops(t.stops.map(p => {
                                   const stn = findStationGlobally(p.stationId);
                                   return {
                                     stationId: p.stationId,
                                     codeInput: stn?.code || 'UNK',
-                                    dayOffset: p.runtime_day_offset || 0,
+                                    dayOffset: (p.day || 1) - 1,
                                     arrivalTime: p.arrivalTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
                                     departureTime: p.departureTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
                                   };
@@ -779,7 +735,7 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                                   const stn = findStationGlobally(p.stationId);
                                   return (
                                     <tr key={pidx} className="border-b border-white hover:bg-white/40 transition-colors">
-                                      <td className="py-1.5 opacity-60">Day {p.runtime_day_offset + 1}</td>
+                                      <td className="py-1.5 opacity-60">Day {p.day}</td>
                                       <td className="py-1.5">{p.stationName || stn?.name || p.stationId.split('_')[0]}</td>
                                       <td className="py-1.5 font-mono text-indigo-600">{p.arrivalTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}</td>
                                       <td className="py-1.5 font-mono text-indigo-600 text-right">{p.departureTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}</td>
@@ -805,7 +761,7 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                   <div className="grid grid-cols-2 gap-4">
                     <div>
                       <label className="block text-[9px] font-black text-slate-400 uppercase mb-1">Train Number</label>
-                      <input required type="text" className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm font-black outline-none focus:border-indigo-500 shadow-sm" value={number} onChange={e => setNumber(e.target.value)} />
+                      <input required type="text" className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm font-black outline-none focus:border-indigo-500 shadow-sm" value={trainNumber} onChange={e => setTrainNumber(e.target.value)} />
                     </div>
                     <div>
                       <label className="block text-[9px] font-black text-slate-400 uppercase mb-1">Class/Category</label>
@@ -824,18 +780,17 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                       </div>
                     </div>
                     <div className="col-span-2">
-                      <label className="block text-[9px] font-black text-slate-400 uppercase mb-1">Priority (P1-P12)</label>
-                      <div className="flex items-center gap-3">
-                        <input required type="range" min="1" max="12" step="1" className="flex-grow accent-indigo-600" value={priority} onChange={e => handlePriorityChange(parseInt(e.target.value, 10))} />
-                        <span className="w-12 h-10 flex items-center justify-center bg-indigo-600 text-white font-black rounded-xl text-sm shadow-lg">P{priority}</span>
-                      </div>
-                    </div>
+                       <label className="block text-[9px] font-black text-slate-400 uppercase mb-1">Priority (P1-P12)</label>
+                       <div className="flex items-center gap-3">
+                         <input required type="text" className="w-12 h-10 flex items-center justify-center bg-indigo-600 text-white font-black rounded-xl text-sm shadow-lg text-center outline-none" value={priority} onChange={e => handlePriorityChange(e.target.value)} />
+                       </div>
+                     </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-4">
                     <div className="col-span-1">
                       <label className="block text-[9px] font-black text-slate-400 uppercase mb-1">Service Name</label>
-                      <input required type="text" className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none" value={name} onChange={e => setName(e.target.value)} />
+                      <input required type="text" className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none" value={trainName} onChange={e => setTrainName(e.target.value)} />
                     </div>
                     <div className="col-span-1">
                       <label className="block text-[9px] font-black text-slate-400 uppercase mb-1">Days of Service</label>
@@ -860,12 +815,12 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                   <div className="space-y-3 border-t border-slate-200 pt-4">
                     <div className="flex justify-between items-center mb-1">
                       <span className="text-[10px] font-black text-slate-900 uppercase tracking-tighter">Route Checkpoints</span>
-                      <button type="button" onClick={() => setPoints([...points, { stationId: '', codeInput: '', dayOffset: 0, arrivalTime: '08:00', departureTime: '08:05' }])} className="text-[10px] font-black text-indigo-600 hover:bg-indigo-50 px-3 py-1.5 rounded-xl border border-indigo-100">+ Add Stop</button>
+                      <button type="button" onClick={() => setStops([...stops, { stationId: '', codeInput: '', dayOffset: 0, arrivalTime: '08:00', departureTime: '08:05' }])} className="text-[10px] font-black text-indigo-600 hover:bg-indigo-50 px-3 py-1.5 rounded-xl border border-indigo-100">+ Add Stop</button>
                     </div>
                     <div className="space-y-2">
-                      {points.map((point, index) => {
+                      {stops.map((point, index) => {
                         const currentStation = findStationGlobally(point.stationId);
-                        const isDuplicate = point.stationId && points.filter(p => p.stationId === point.stationId).length > 1;
+                        const isDuplicate = point.stationId && stops.filter(p => p.stationId === point.stationId).length > 1;
                         return (
                           <div key={index} className={`flex gap-2 items-center bg-white p-2 rounded-2xl border shadow-sm group ${isDuplicate ? 'border-rose-500 bg-rose-50' : 'border-slate-200'}`}>
                             <div className="flex flex-col gap-1">
@@ -873,7 +828,7 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                               <select
                                 className="w-16 px-1 py-1 text-[8px] border border-slate-100 rounded-lg bg-indigo-50 font-black text-indigo-600 outline-none"
                                 value={point.dayOffset}
-                                onChange={e => { const np = [...points]; np[index].dayOffset = parseInt(e.target.value, 10); setPoints(np); }}
+                                onChange={e => { const np = [...stops]; np[index].dayOffset = parseInt(e.target.value, 10); setStops(np); }}
                               >
                                 <option value={0}>Day 1</option>
                                 <option value={1}>Day 2</option>
@@ -888,11 +843,11 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                               className="flex-grow px-3 py-2 text-xs border border-slate-100 rounded-xl bg-slate-50 font-bold outline-none"
                               value={point.stationId}
                               onChange={e => {
-                                const np = [...points];
+                                const np = [...stops];
                                 np[index].stationId = e.target.value;
                                 const stn = findStationGlobally(e.target.value);
                                 np[index].codeInput = stn?.code || '';
-                                setPoints(np);
+                                setStops(np);
                               }}
                             >
                               <option value="">Select Stop...</option>
@@ -911,23 +866,23 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                                 placeholder="Arr"
                                 className="w-24 px-2 py-1 text-[10px] border border-slate-100 rounded-lg font-bold bg-slate-50 text-center focus:border-indigo-500 outline-none" 
                                 value={point.arrivalTime} 
-                                onChange={e => { const np = [...points]; np[index].arrivalTime = e.target.value; setPoints(np); }}
-                                onBlur={e => { const np = [...points]; np[index].arrivalTime = normalizeRailwayTime(e.target.value) || e.target.value; setPoints(np); }}
+                                onChange={e => { const np = [...stops]; np[index].arrivalTime = e.target.value; setStops(np); }}
+                                onBlur={e => { const np = [...stops]; np[index].arrivalTime = normalizeRailwayTime(e.target.value) || e.target.value; setStops(np); }}
                               />
                               <input 
                                 type="text" 
                                 placeholder="Dep"
                                 className="w-24 px-2 py-1 text-[10px] border border-slate-100 rounded-lg font-bold bg-slate-50 text-center focus:border-indigo-500 outline-none" 
                                 value={point.departureTime} 
-                                onChange={e => { const np = [...points]; np[index].departureTime = e.target.value; setPoints(np); }}
-                                onBlur={e => { const np = [...points]; np[index].departureTime = normalizeRailwayTime(e.target.value) || e.target.value; setPoints(np); }}
+                                onChange={e => { const np = [...stops]; np[index].departureTime = e.target.value; setStops(np); }}
+                                onBlur={e => { const np = [...stops]; np[index].departureTime = normalizeRailwayTime(e.target.value) || e.target.value; setStops(np); }}
                               />
                             </div>
                             <div className="flex flex-col justify-center space-y-1">
                               <button type="button" onClick={() => movePoint(index, -1)} disabled={index === 0} className="p-1 text-slate-400 hover:text-indigo-600 disabled:opacity-30 disabled:cursor-not-allowed" title="Move up">
                                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 15l7-7 7 7" /></svg>
                               </button>
-                              <button type="button" onClick={() => movePoint(index, 1)} disabled={index === points.length - 1} className="p-1 text-slate-400 hover:text-indigo-600 disabled:opacity-30 disabled:cursor-not-allowed" title="Move down">
+                              <button type="button" onClick={() => movePoint(index, 1)} disabled={index === stops.length - 1} className="p-1 text-slate-400 hover:text-indigo-600 disabled:opacity-30 disabled:cursor-not-allowed" title="Move down">
                                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
                               </button>
                             </div>
@@ -938,13 +893,13 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                             )}
                             <div className="flex flex-col gap-1 opacity-0 group-hover:opacity-100 transition-all">
                               <button type="button" title="Insert stop below" onClick={() => {
-                                const np = [...points];
+                                const np = [...stops];
                                 np.splice(index + 1, 0, { stationId: '', codeInput: '', dayOffset: point.dayOffset, arrivalTime: point.departureTime, departureTime: point.departureTime });
-                                setPoints(np);
+                                setStops(np);
                               }} className="p-1 text-slate-300 hover:text-emerald-500 hover:bg-emerald-50 rounded-lg transition-colors">
                                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M12 4v16m8-8H4" /></svg>
                               </button>
-                              <button type="button" title="Delete stop" onClick={() => setPoints(points.filter((_, i) => i !== index))} className="p-1 text-slate-300 hover:text-rose-500 hover:bg-rose-50 rounded-lg transition-colors">
+                              <button type="button" title="Delete stop" onClick={() => setStops(stops.filter((_, i) => i !== index))} className="p-1 text-slate-300 hover:text-rose-500 hover:bg-rose-50 rounded-lg transition-colors">
                                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M6 18L18 6M6 6l12 12" /></svg>
                               </button>
                             </div>

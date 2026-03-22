@@ -9,11 +9,11 @@ const router = Router();
  */
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const { type, number } = req.query;
+    const { type, trainNumber } = req.query;
     
     let query: any = {};
     if (type) query.type = type;
-    if (number) query.number = { $regex: number, $options: 'i' };
+    if (trainNumber) query.trainNumber = { $regex: trainNumber, $options: 'i' };
 
     const trains = await Train.find(query).sort({ priority: 1, createdAt: -1 });
     res.json(trains);
@@ -29,7 +29,10 @@ router.get('/', async (req: Request, res: Response) => {
  */
 router.get('/:id', async (req: Request, res: Response) => {
   try {
-    const train = await Train.findOne({ id: req.params.id });
+    const { id } = req.params;
+    const train = await Train.findOne({ 
+      $or: [{ id: id }, { trainNumber: id }] 
+    });
     if (!train) {
       return res.status(404).json({ error: 'Train not found' });
     }
@@ -40,28 +43,130 @@ router.get('/:id', async (req: Request, res: Response) => {
   }
 });
 
+/**
+ * Helper to clean and validate train data
+ */
+const validateAndCleanTrainData = (data: any): any => {
+  const { trainNumber, trainName, type, priority, direction, daysOfService, stops } = data;
+
+  // Step 1: Basic validation
+  if (!trainNumber || !trainName) {
+    throw new Error('trainNumber and trainName are required');
+  }
+
+  if (!stops || !Array.isArray(stops) || stops.length < 2) {
+    throw new Error('At least 2 stops are required');
+  }
+
+  // Step 2: Data Cleaning & Stop Validation
+  const timeRegex = /^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/;
+  
+  let validStops = stops
+    .map((stop: any, index: number) => {
+      // Normalize station names
+      const stationNameClean = stop.stationName ? stop.stationName.trim().replace(/\s+/g, ' ') : '';
+      const stationCodeClean = stop.stationCode ? stop.stationCode.trim().toUpperCase() : '';
+
+      // Add internal fields for front-end compatibility
+      const baseDate = new Date('2026-03-22T00:00:00Z');
+      const [aH, aM] = (stop.arrival || '00:00').split(':').map(Number);
+      const [dH, dM] = (stop.departure || '00:00').split(':').map(Number);
+      
+      const arrivalDate = new Date(baseDate);
+      arrivalDate.setUTCHours(aH, aM, 0, 0);
+      arrivalDate.setUTCDate(arrivalDate.getUTCDate() + (stop.day || 1) - 1);
+
+      const departureDate = new Date(baseDate);
+      departureDate.setUTCHours(dH, dM, 0, 0);
+      departureDate.setUTCDate(departureDate.getUTCDate() + (stop.day || 1) - 1);
+
+      return {
+        ...stop,
+        stationName: stationNameClean,
+        stationCode: stationCodeClean,
+        sequence: stop.sequence || index + 1,
+        stationId: stationCodeClean, // Fallback identity
+        arrivalTime: arrivalDate,
+        departureTime: departureDate
+      };
+    })
+    .filter((stop: any) => {
+      // Remove invalid stops
+      if (!stop.stationCode || !stop.stationName) return false;
+      if (!timeRegex.test(stop.arrival) || !timeRegex.test(stop.departure)) return false;
+      return true;
+    });
+
+  // Remove duplicate stops (same station code and sequence)
+  const uniqueStops = [];
+  const seenStops = new Set();
+  for (const stop of validStops) {
+    const key = `${stop.stationCode}-${stop.sequence}`;
+    if (!seenStops.has(key)) {
+      seenStops.add(key);
+      uniqueStops.push(stop);
+    }
+  }
+
+  // Ensure stops are in correct sequence order
+  uniqueStops.sort((a, b) => a.sequence - b.sequence);
+
+  if (uniqueStops.length < 2) {
+    throw new Error('At least 2 valid stops are required after cleaning');
+  }
+
+  // Recalculate day values using time progression if needed
+  // (Assuming day 1 as start if not provided, and incrementing if arrival < previous departure)
+  let currentDay = uniqueStops[0].day || 1;
+  for (let i = 0; i < uniqueStops.length; i++) {
+    if (i > 0) {
+      const prevStop = uniqueStops[i - 1];
+      const currentStop = uniqueStops[i];
+      
+      const prevDep = prevStop.departure.split(':').map(Number);
+      const currArr = currentStop.arrival.split(':').map(Number);
+      
+      const prevDepMins = prevDep[0] * 60 + prevDep[1];
+      const currArrMins = currArr[0] * 60 + currArr[1];
+      
+      if (currArrMins < prevDepMins) {
+        currentDay++;
+      }
+    }
+    uniqueStops[i].day = currentDay;
+  }
+
+  return {
+    id: data.id || trainNumber, // fallback to trainNumber for id
+    trainNumber,
+    trainName,
+    type: type || 'Express',
+    priority: priority || 'P5',
+    direction,
+    daysOfService: daysOfService || [0, 1, 2, 3, 4, 5, 6],
+    stops: uniqueStops,
+    color: data.color
+  };
+};
+
 /*
  * POST /api/trains
- * Create a new train
+ * Create/Update a train with cleaning and validation
  */
 router.post('/', async (req: Request, res: Response) => {
   try {
-    const trainData: Partial<ITrain> = req.body;
+    const cleanedData = validateAndCleanTrainData(req.body);
 
-    if (!trainData.id || !trainData.number || !trainData.name || !trainData.type || !trainData.color) {
-      return res.status(400).json({ error: 'Missing required fields: id, number, name, type, color' });
-    }
-
-    // Upsert based on id (which is now based on number)
+    // Upsert based on trainNumber instead of id
     const train = await Train.findOneAndUpdate(
-      { id: trainData.id },
-      trainData,
+      { trainNumber: cleanedData.trainNumber },
+      cleanedData,
       { new: true, upsert: true, runValidators: true }
     );
     res.status(201).json(train);
-  } catch (error) {
+  } catch (error: any) {
     console.error('Error creating/updating train:', error);
-    res.status(500).json({ error: 'Failed to create or update train' });
+    res.status(400).json({ error: error.message || 'Failed to create or update train' });
   }
 });
 
@@ -71,18 +176,19 @@ router.post('/', async (req: Request, res: Response) => {
  */
 router.put('/:id', async (req: Request, res: Response) => {
   try {
-    const trainData: Partial<ITrain> = req.body;
+    const { id } = req.params;
+    const cleanedData = validateAndCleanTrainData(req.body);
 
     const train = await Train.findOneAndUpdate(
-      { id: req.params.id },
-      trainData,
+      { $or: [{ id: id }, { trainNumber: cleanedData.trainNumber }] },
+      cleanedData,
       { new: true, upsert: true, runValidators: true }
     );
 
     res.json(train);
-  } catch (error) {
+  } catch (error: any) {
     console.error('Error updating train:', error);
-    res.status(500).json({ error: 'Failed to update train' });
+    res.status(400).json({ error: error.message || 'Failed to update train' });
   }
 });
 
@@ -92,7 +198,10 @@ router.put('/:id', async (req: Request, res: Response) => {
  */
 router.delete('/:id', async (req: Request, res: Response) => {
   try {
-    const result = await Train.findOneAndDelete({ id: req.params.id });
+    const { id } = req.params;
+    const result = await Train.findOneAndDelete({ 
+      $or: [{ id: id }, { trainNumber: id }] 
+    });
     if (!result) {
       return res.status(404).json({ error: 'Train not found' });
     }

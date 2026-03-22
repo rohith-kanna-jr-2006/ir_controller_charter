@@ -35,35 +35,31 @@ export interface Station {
   section?: string;
 }
 
-export interface SchedulePoint {
-  stationId: string;
-  stationName?: string;
-  index?: number;
+export interface Stop {
+  stationCode: string;
+  stationName: string;
+  arrival: string; // HH:MM
+  departure: string; // HH:MM
+  day: number; // 1, 2, 3...
+  sequence: number; // Order of stops
+  // Internal fields for calculations
+  stationId: string; 
   arrivalTime: Date;
   departureTime: Date;
-  runtime_day_offset?: number; // 0 for same day, 1 for next day, etc.
-  timetable_day?: number;
-  actual_day?: number;
-  time?: string;
 }
 
 export interface TrainPath {
-  id: string;
-  number: string;
-  name: string;
-  type: TrainType;
-  color: string;
-  priority: number; // 1 (highest) to 12 (lowest)
-  durationMinutes?: number;
-  originStationCode?: string;
-  destinationStationCode?: string;
-  points: SchedulePoint[];
-  stops: SchedulePoint[]; // Explicit field as requested for UI binding
-  timetable?: SchedulePoint[]; // Alias for 'points'
-  days_raw?: string; // Original string e.g. "Sun,Mon,Wed"
-  days_normalized: number[]; // Set of integers (0-6)
-  days_of_service: number[]; // Explicit set as requested
-  daysOfService?: number[]; // Deprecated: use days_of_service
+  id: string; // Keep for internal tracking if needed, but trainNumber is unique
+  trainNumber: string;
+  trainName: string;
+  type: string; // Express / Passenger / Goods
+  priority: string; // P1–P9
+  direction?: 'UP' | 'DOWN';
+  daysOfService: number[]; // 0–6 for Sun–Sat
+  stops: Stop[];
+  color?: string; // Optional, for UI
+  createdAt?: Date;
+  updatedAt?: Date;
 }
 
 export interface Division {
