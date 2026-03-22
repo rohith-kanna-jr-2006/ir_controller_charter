@@ -10,7 +10,8 @@
     "build-server": "tsc -p tsconfig.build.json",
     "serve:build": "npm run build-server && node dist/server.js",
     "server:dev": "nodemon --watch server.ts --exec \"npm run serve:build\"",
-    "seed": "node --loader ts-node/esm scripts/seed.ts"
+    "seed": "npm run build-server && node dist/scripts/seed.js",
+    "seed:demo": "npm run build-server && node dist/scripts/seed_demo.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

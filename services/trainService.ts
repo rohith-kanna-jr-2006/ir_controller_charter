@@ -46,16 +46,26 @@ class TrainService {
         const trains = await response.json();
         const mapped = trains.map((t: any) => ({
           ...t,
-          number: t.trainNumber, // Compatibility for older frontend parts
-          name: t.trainName,
-          type: t.type === 'FAST_PASSENGER' ? 'PASSENGER' : t.type,
-          points: (t.stops || []).map((p: any) => ({
+          trainNumber: t.trainNumber || t.number || '00000',
+          trainName: t.trainName || t.name || 'Unknown',
+          number: t.trainNumber || t.number || '00000',
+          name: t.trainName || t.name || 'Unknown',
+          type: t.type === 'FAST_PASSENGER' ? 'PASSENGER' : (t.type || 'EXPRESS'),
+          priority: t.priority || 'P9',
+          stops: (t.stops || t.points || []).map((p: any) => ({
             ...p,
-            stationId: p.stationCode, // Compatibility
-            arrivalTime: new Date(p.arrival.includes(':') ? `2026-03-22T${p.arrival}:00` : p.arrival),
-            departureTime: new Date(p.departure.includes(':') ? `2026-03-22T${p.departure}:00` : p.departure),
+            stationId: p.stationId || p.stationCode || 'UNK',
+            stationCode: p.stationCode || p.stationId?.split('_')[0] || 'UNK',
+            stationName: p.stationName || 'Unknown',
+            arrival: p.arrival || '00:00',
+            departure: p.departure || '00:00',
+            day: p.day || 1,
+            arrivalTime: new Date(p.arrivalTime || (p.arrival?.includes(':') ? `2026-03-22T${p.arrival}:00` : new Date())),
+            departureTime: new Date(p.departureTime || (p.departure?.includes(':') ? `2026-03-22T${p.departure}:00` : new Date())),
           })),
         }));
+        // sync points and stops for frontend safety
+        mapped.forEach((m: any) => m.points = m.stops);
         this.memoryCache = mapped;
         return mapped;
       } catch (error) {

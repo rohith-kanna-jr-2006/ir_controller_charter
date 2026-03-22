@@ -57,7 +57,7 @@ const TrainSchema = new Schema<ITrain>(
 );
 
 // Create indexes
-TrainSchema.index({ trainNumber: 1 }, { unique: true });
+// (trainNumber is already unique: true in schema definition)
 TrainSchema.index({ type: 1 });
 TrainSchema.index({ priority: 1 });
 TrainSchema.index({ createdAt: -1 });

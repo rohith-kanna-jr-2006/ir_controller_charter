@@ -25,6 +25,15 @@ const findStationGlobally = (stationId: string): Station | undefined => {
   return undefined;
 };
 
+const safeTime = (d: any) => {
+  if (d instanceof Date && !isNaN(d.getTime())) return { h: d.getHours(), m: d.getMinutes() };
+  if (typeof d === 'string' && d.includes(':')) {
+    const [h, m] = d.split(':').map(Number);
+    return { h: h || 0, m: m || 0 };
+  }
+  return { h: 0, m: 0 };
+};
+
 const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onTrainClick }) => {
   const svgRef = useRef<SVGSVGElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -64,13 +73,13 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
     trains.forEach(t => {
       const stopsToUse = t.stops || t.points || [];
       stopsToUse.forEach(p => {
-        const hArr = p.arrivalTime.getHours();
-        const mArr = p.arrivalTime.getMinutes();
-        const absArr = (p.runtime_day_offset || 0) * 1440 + (hArr * 60 + mArr);
+        const { h: hArr, m: mArr } = safeTime(p.arrivalTime);
+        const dayOffsetArr = (p.day || 1) - 1;
+        const absArr = dayOffsetArr * 1440 + (hArr * 60 + mArr);
         
-        const hDep = p.departureTime.getHours();
-        const mDep = p.departureTime.getMinutes();
-        const absDep = (p.runtime_day_offset || 0) * 1440 + (hDep * 60 + mDep);
+        const { h: hDep, m: mDep } = safeTime(p.departureTime);
+        const dayOffsetDep = (p.day || 1) - 1;
+        const absDep = dayOffsetDep * 1440 + (hDep * 60 + mDep);
         
         allAbsPoints.push(absArr, absDep);
       });
@@ -170,8 +179,11 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
       stopsToUse.forEach(p => {
         const station = stations.find(s => s.code === (findStationGlobally(p.stationId)?.code || p.stationId.split('_')[0]));
         if (station) {
-          const absArr = (p.runtime_day_offset || 0) * 1440 + (p.arrivalTime.getHours() * 60 + p.arrivalTime.getMinutes());
-          const absDep = (p.runtime_day_offset || 0) * 1440 + (p.departureTime.getHours() * 60 + p.departureTime.getMinutes());
+          const dayOffset = (p.day || 1) - 1;
+          const { h: hA, m: mA } = safeTime(p.arrivalTime);
+          const { h: hD, m: mD } = safeTime(p.departureTime);
+          const absArr = dayOffset * 1440 + (hA * 60 + mA);
+          const absDep = dayOffset * 1440 + (hD * 60 + mD);
           renderPoints.push({ x: xScale(absArr), y: yScale(station.km) });
           renderPoints.push({ x: xScale(absDep), y: yScale(station.km) });
         }
@@ -221,7 +233,8 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
         if (!isVisible) return;
 
         const isFreight = train.type === 'FREIGHT';
-        const strokeWidth = train.priority <= 4 ? 4.5 : (train.priority <= 8 ? 2.5 : 1.5);
+        const priorityNum = parseInt(train.priority.replace('P', '')) || 9;
+        const strokeWidth = priorityNum <= 4 ? 4.5 : (priorityNum <= 8 ? 2.5 : 1.5);
         const lineGen = d3.line<any>().x(d => d.x).y(d => d.y).curve(d3.curveMonotoneX);
         
         pathsLayer.append("path")

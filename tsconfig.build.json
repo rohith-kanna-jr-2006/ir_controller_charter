@@ -13,7 +13,6 @@
     "server.ts",
     "server/**/*",
     "services/**/*",
-    "scripts/**/*",
     "types.ts",
     "constants.ts"
   ],

@@ -70,8 +70,8 @@ async function run() {
   const getContiguousSegments = (t: any) => {
     const segs: any[] = [];
     let prevValid: any = null;
-    if (!t.points) return [];
-    t.points.forEach((p: any) => {
+    if (!t.stops) return [];
+    t.stops.forEach((p: any) => {
       if (kmMap.has(p.stationId)) {
         const arrival = new Date(p.arrivalTime).getTime();
         const departure = new Date(p.departureTime).getTime();
@@ -206,7 +206,7 @@ async function run() {
                                 // Higher priority has smaller number (1 is highest)
                                 const prefTrain = pA <= pB ? tA : tB;
                                 const delTrain = pA <= pB ? tB : tA;
-                                action = `Higher priority Train ${prefTrain.number} wins crossing, Train ${delTrain.number} waits`;
+                                action = `Higher priority Train ${prefTrain.trainNumber} wins crossing, Train ${delTrain.trainNumber} waits`;
                             } else if (isOvertaking) {
                                 eventType = 'OVERTAKING';
                                 const speedA = Math.abs(segsA[segsA.length-1].y2 - segsA[0].y1) / (endA - startA || 1);
@@ -221,20 +221,20 @@ async function run() {
                                     fasterTrain = tB; slowerTrain = tA;
                                 }
 
-                                faster = fasterTrain.number;
+                                faster = fasterTrain.trainNumber;
 
                                 if ((fasterTrain.id === tA.id && pA <= pB) || (fasterTrain.id === tB.id && pB <= pA)) {
-                                    action = `Higher priority Train ${fasterTrain.number} performs overtaking`;
+                                    action = `Higher priority Train ${fasterTrain.trainNumber} performs overtaking`;
                                 } else {
                                     eventType = 'ERROR';
-                                    action = `Error: Lower priority Train ${fasterTrain.number} overtakes higher priority Train ${slowerTrain.number}`;
+                                    action = `Error: Lower priority Train ${fasterTrain.trainNumber} overtakes higher priority Train ${slowerTrain.trainNumber}`;
                                 }
                             }
 
                             if (eventType !== '') {
                                 dayEvents.push({
-                                    TrainA: tA.number,
-                                    TrainB: tB.number,
+                                    TrainA: tA.trainNumber,
+                                    TrainB: tB.trainNumber,
                                     Event: eventType,
                                     Time_Interval: `${new Date(prevT || t).toISOString().substring(11, 16)} -> ${new Date(t).toISOString().substring(11, 16)}`,
                                     Location: `~ ${getNearestStation(posA)}`,

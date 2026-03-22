@@ -63,6 +63,7 @@ const App: React.FC = () => {
   const junctionHubs = useMemo(() => GET_JUNCTION_HUBS(), []);
 
   const findStationGlobally = (stationId: string): Station | undefined => {
+    if (!stationId) return undefined;
     for (const div of DIVISIONS) {
       const found = div.stations.find(s => s.id === stationId);
       if (found) return found;
@@ -105,23 +106,29 @@ const App: React.FC = () => {
           const serviceDays = t.daysOfService || [0, 1, 2, 3, 4, 5, 6];
           const runsOnDay = serviceDays.includes(chartDayIndex);
           if (!runsOnDay) return false;
-          const inWindow = t.stops.some(p => {
+          const stops = t.stops || (t as any).points || [];
+          const inWindow = stops.some(p => {
             const arr = p.arrivalTime.getTime();
             const dep = p.departureTime.getTime();
+            if (isNaN(arr) || isNaN(dep)) return false;
             const winStart = startOfChartDay.getTime();
             const winEnd = endOfChartDay.getTime();
             return (arr >= winStart && arr <= winEnd) || (dep >= winStart && dep <= winEnd);
           });
-          const inSection = t.stops.some(p => {
+          const inSection = stops.some(p => {
             const pStn = findStationGlobally(p.stationId);
             return pStn && displayStations.some(s => s.code === pStn.code);
           });
           return inWindow && inSection;
         })
         .sort((a, b) => {
-          if (a.priority !== b.priority) return a.priority.localeCompare(b.priority);
-          // Sort by alphanumeric train number naturally
-          return a.trainNumber.localeCompare(b.trainNumber, undefined, { numeric: true, sensitivity: 'base' });
+          const pA = a.priority || 'P9';
+          const pB = b.priority || 'P9';
+          if (pA !== pB) return pA.localeCompare(pB);
+          
+          const nA = a.trainNumber || '';
+          const nB = b.trainNumber || '';
+          return nA.localeCompare(nB, undefined, { numeric: true, sensitivity: 'base' });
         });
     } catch (e) { return []; }
   }, [trains, config.date, config.startTime, config.duration, displayStations]);
@@ -130,14 +137,17 @@ const App: React.FC = () => {
     // limit registry to selected division stations as well as search string
     const divisionCodes = new Set(activeDivision.stations.map(s => s.code));
     return trains.filter(t => {
+      const trNum = t.trainNumber || (t as any).number || '';
+      const trName = t.trainName || (t as any).name || '';
       const matchesSearch =
-        t.trainNumber.includes(searchQuery) ||
-        t.trainName.toLowerCase().includes(searchQuery.toLowerCase());
+        trNum.includes(searchQuery) ||
+        trName.toLowerCase().includes(searchQuery.toLowerCase());
       if (!matchesSearch) return false;
       // if no division selected (shouldn't happen) allow all
       if (divisionCodes.size === 0) return true;
       // check if train passes through that division
-      const passes = t.stops.some(p => {
+      const stops = t.stops || (t as any).points || [];
+      const passes = stops.some(p => {
         const st = findStationGlobally(p.stationId);
         return st && divisionCodes.has(st.code);
       });
@@ -146,7 +156,10 @@ const App: React.FC = () => {
       const pA = a.priority || 'P9';
       const pB = b.priority || 'P9';
       if (pA !== pB) return pA.localeCompare(pB);
-      return a.trainNumber.localeCompare(b.trainNumber, undefined, { numeric: true, sensitivity: 'base' });
+      
+      const nA = a.trainNumber || '';
+      const nB = b.trainNumber || '';
+      return nA.localeCompare(nB, undefined, { numeric: true, sensitivity: 'base' });
     });
   }, [trains, searchQuery, activeDivision]);
 
@@ -250,8 +263,9 @@ const App: React.FC = () => {
               conflictDetails = `Crossing ("X" Shape Meet)`;
             }
 
-            const otherFirst = other.stops[0];
-            const otherLast = other.stops[other.stops.length - 1];
+            const stops = other.stops || (other as any).points || [];
+            const otherFirst = stops[0];
+            const otherLast = stops[stops.length - 1];
             const otherSource = findStationGlobally(otherFirst?.stationId)?.name || otherFirst?.stationCode || 'UNK';
             const otherDest = findStationGlobally(otherLast?.stationId)?.name || otherLast?.stationCode || 'UNK';
 
@@ -270,9 +284,11 @@ const App: React.FC = () => {
       }
 
       const tMap = new Map();
-      selectedTrain.stops.forEach(p => tMap.set(p.stationId, p));
+      const sStops = selectedTrain?.stops || (selectedTrain as any)?.points || [];
+      sStops.forEach(p => tMap.set(p.stationId, p));
 
-      other.stops.forEach(op => {
+      const oStops = other?.stops || (other as any)?.points || [];
+      oStops.forEach(op => {
         if (kmMap.has(op.stationId) && tMap.has(op.stationId)) {
           const tp = tMap.get(op.stationId);
           const t_a = tp.arrivalTime.getTime();
@@ -709,13 +725,13 @@ const App: React.FC = () => {
               <div className="flex justify-between items-start mb-6 pl-8">
                 <div className="flex items-center gap-4">
                   <div className="w-14 h-14 rounded-2xl flex items-center justify-center font-black text-xl text-white shadow-lg" style={{ backgroundColor: t.color }}>
-                    {t.trainNumber.substring(0, 2)}
+                    {(t.trainNumber || (t as any).number || '??').substring(0, 2)}
                   </div>
                   <div>
-                    <h3 className="text-2xl font-black text-slate-900 tracking-tighter">{t.trainNumber}</h3>
+                    <h3 className="text-2xl font-black text-slate-900 tracking-tighter">{t.trainNumber || (t as any).number || '00000'}</h3>
                     <div className="flex gap-1.5 mt-1">
                       <span className="text-[9px] font-black px-2 py-0.5 bg-slate-100 text-slate-600 rounded-md uppercase">{t.type}</span>
-                      <span className="text-[9px] font-black px-2 py-0.5 bg-indigo-50 text-indigo-600 rounded-md uppercase">{t.priority}</span>
+                      <span className="text-[9px] font-black px-2 py-0.5 bg-indigo-50 text-indigo-600 rounded-md uppercase">{t.priority || 'P9'}</span>
                       {(!t.daysOfService || t.daysOfService.length === 0) && (
                         <span className="text-[9px] font-black px-2 py-0.5 bg-rose-600 text-white rounded-md uppercase animate-pulse">ERROR: MISSING DAYS</span>
                       )}
@@ -917,14 +933,14 @@ const App: React.FC = () => {
             <div className="flex justify-between items-start mb-6">
               <div className="flex items-center gap-6">
                 <div className="p-5 bg-slate-900 rounded-2xl text-white shadow-2xl">
-                  <h3 className="text-5xl font-black tracking-tighter">{selectedTrain.trainNumber}</h3>
+                  <h3 className="text-5xl font-black tracking-tighter">{selectedTrain.trainNumber || (selectedTrain as any).number}</h3>
                 </div>
                 <div>
-                  <h3 className="text-3xl font-black text-slate-900 truncate max-w-md">{selectedTrain.trainName}</h3>
+                  <h3 className="text-3xl font-black text-slate-900 truncate max-w-md">{selectedTrain.trainName || (selectedTrain as any).name || 'Unknown'}</h3>
                   <div className="flex gap-2 mt-2 flex-wrap">
                     <span className="px-3 py-1 bg-slate-100 rounded-full text-[10px] font-black uppercase text-slate-500">Service: {selectedTrain.type}</span>
-                    <span className="px-3 py-1 bg-amber-100 rounded-full text-[10px] font-black uppercase text-amber-700">Priority: {selectedTrain.priority}</span>
-                    <span className="px-3 py-1 bg-indigo-50 rounded-full text-[10px] font-black uppercase text-indigo-600">Frequency: {selectedTrain.daysOfService?.length === 7 ? 'Daily' : selectedTrain.daysOfService?.length + ' days'}</span>
+                    <span className="px-3 py-1 bg-amber-100 rounded-full text-[10px] font-black uppercase text-amber-700">Priority: {selectedTrain.priority || 'P9'}</span>
+                    <span className="px-3 py-1 bg-indigo-50 rounded-full text-[10px] font-black uppercase text-indigo-600">Frequency: {(selectedTrain.daysOfService || []).length === 7 ? 'Daily' : (selectedTrain.daysOfService || []).length + ' days'}</span>
                   </div>
                 </div>
               </div>
@@ -939,7 +955,7 @@ const App: React.FC = () => {
                   <tr className="text-[10px] font-black text-slate-400 uppercase"><th className="px-6 py-4">Day</th><th className="px-6 py-4">Station</th><th className="px-6 py-4">Arr</th><th className="px-6 py-4">Dep</th></tr>
                 </thead>
                 <tbody>
-                  {[...selectedTrain.stops].sort((a,b) => a.arrivalTime.getTime() - b.arrivalTime.getTime()).map((p, idx) => {
+                  {(selectedTrain?.stops || (selectedTrain as any)?.points || []).sort((a,b) => (a.arrivalTime?.getTime() || 0) - (b.arrivalTime?.getTime() || 0)).map((p, idx) => {
                     const stn = findStationGlobally(p.stationId);
                     const dayNum = p.day;
                     return (

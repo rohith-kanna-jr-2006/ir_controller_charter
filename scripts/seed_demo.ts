@@ -23,160 +23,177 @@ function createDate(hours: number, minutes: number, dayOffset: number = 0): Date
 const TEST_TRAINS = [
   {
     id: "train-12624",
-    number: "12624",
-    name: "MGR Chennai Central Mail",
+    trainNumber: "12624",
+    trainName: "MGR Chennai Central Mail",
     type: "SUPERFAST",
-    color: "#e11d48", // Rose 600
-    priority: 3,
+    color: "#e11d48", 
+    priority: "P3",
     daysOfService: [0, 1, 2, 3, 4, 5, 6],
-    days_normalized: [0, 1, 2, 3, 4, 5, 6],
-    originStationCode: "TVC",
-    destinationStationCode: "MAS",
-    points: [
+    stops: [
       {
         stationId: "TVC",
+        stationCode: "TVC",
         stationName: "Thiruvananthapuram Central",
+        arrival: "15:00",
+        departure: "15:00",
+        day: 1,
+        sequence: 1,
         arrivalTime: createDate(15, 0),
-        departureTime: createDate(15, 0),
-        absolute_time: getAbsoluteMinutes(15, 0),
-        absolute_departure_time: getAbsoluteMinutes(15, 0),
-        runtime_day_offset: 0
+        departureTime: createDate(15, 0)
       },
       {
         stationId: "QLN",
+        stationCode: "QLN",
         stationName: "Kollam Junction",
+        arrival: "15:58",
+        departure: "16:01",
+        day: 1,
+        sequence: 2,
         arrivalTime: createDate(15, 58),
-        departureTime: createDate(16, 1),
-        absolute_time: getAbsoluteMinutes(15, 58),
-        absolute_departure_time: getAbsoluteMinutes(16, 1),
-        runtime_day_offset: 0
+        departureTime: createDate(16, 1)
       },
       {
         stationId: "KYJ",
+        stationCode: "KYJ",
         stationName: "Kayamkulam Junction",
+        arrival: "16:38",
+        departure: "16:40",
+        day: 1,
+        sequence: 3,
         arrivalTime: createDate(16, 38),
-        departureTime: createDate(16, 40),
-        absolute_time: getAbsoluteMinutes(16, 38),
-        absolute_departure_time: getAbsoluteMinutes(16, 40),
-        runtime_day_offset: 0
+        departureTime: createDate(16, 40)
       },
       {
         stationId: "KTYM",
+        stationCode: "KTYM",
         stationName: "Kottayam",
+        arrival: "17:47",
+        departure: "17:50",
+        day: 1,
+        sequence: 4,
         arrivalTime: createDate(17, 47),
-        departureTime: createDate(17, 50),
-        absolute_time: getAbsoluteMinutes(17, 47),
-        absolute_departure_time: getAbsoluteMinutes(17, 50),
-        runtime_day_offset: 0
+        departureTime: createDate(17, 50)
       },
       {
         stationId: "ERN",
+        stationCode: "ERN",
         stationName: "Ernakulam Town",
+        arrival: "19:15",
+        departure: "19:20",
+        day: 1,
+        sequence: 5,
         arrivalTime: createDate(19, 15),
-        departureTime: createDate(19, 20),
-        absolute_time: getAbsoluteMinutes(19, 15),
-        absolute_departure_time: getAbsoluteMinutes(19, 20),
-        runtime_day_offset: 0
+        departureTime: createDate(19, 20)
       }
     ]
   },
   {
     id: "train-12431",
-    number: "12431",
-    name: "Rajdhani Express",
+    trainNumber: "12431",
+    trainName: "Rajdhani Express",
     type: "RAJDHANI",
-    color: "#dc2626", // Red 600
-    priority: 1,
-    daysOfService: [2, 4, 5], // Tue, Thu, Fri
-    days_normalized: [2, 4, 5],
-    originStationCode: "TVC",
-    destinationStationCode: "NZM",
-    points: [
+    color: "#dc2626", 
+    priority: "P1",
+    daysOfService: [2, 4, 5], 
+    stops: [
       {
         stationId: "TVC",
+        stationCode: "TVC",
         stationName: "Thiruvananthapuram Central",
+        arrival: "19:15",
+        departure: "19:15",
+        day: 1,
+        sequence: 1,
         arrivalTime: createDate(19, 15),
-        departureTime: createDate(19, 15),
-        absolute_time: getAbsoluteMinutes(19, 15),
-        absolute_departure_time: getAbsoluteMinutes(19, 15),
-        runtime_day_offset: 0
+        departureTime: createDate(19, 15)
       },
       {
         stationId: "QLN",
+        stationCode: "QLN",
         stationName: "Kollam Junction",
+        arrival: "20:11",
+        departure: "20:13",
+        day: 1,
+        sequence: 2,
         arrivalTime: createDate(20, 11),
-        departureTime: createDate(20, 13),
-        absolute_time: getAbsoluteMinutes(20, 11),
-        absolute_departure_time: getAbsoluteMinutes(20, 13),
-        runtime_day_offset: 0
+        departureTime: createDate(20, 13)
       },
       {
         stationId: "ERS",
+        stationCode: "ERS",
         stationName: "Ernakulam Junction",
+        arrival: "22:50",
+        departure: "22:55",
+        day: 1,
+        sequence: 3,
         arrivalTime: createDate(22, 50),
-        departureTime: createDate(22, 55),
-        absolute_time: getAbsoluteMinutes(22, 50),
-        absolute_departure_time: getAbsoluteMinutes(22, 55),
-        runtime_day_offset: 0
+        departureTime: createDate(22, 55)
       },
       {
         stationId: "TCR",
+        stationCode: "TCR",
         stationName: "Thrissur",
+        arrival: "00:12",
+        departure: "00:15",
+        day: 2,
+        sequence: 4,
         arrivalTime: createDate(0, 12, 1),
-        departureTime: createDate(0, 15, 1),
-        absolute_time: getAbsoluteMinutes(0, 12, 2),
-        absolute_departure_time: getAbsoluteMinutes(0, 15, 2),
-        runtime_day_offset: 1
+        departureTime: createDate(0, 15, 1)
       }
     ]
   },
   {
     id: "train-22630",
-    number: "22630",
-    name: "Intercity Express",
+    trainNumber: "22630",
+    trainName: "Intercity Express",
     type: "SUPERFAST",
-    color: "#059669", // Emerald 600
-    priority: 4,
+    color: "#059669", 
+    priority: "P4",
     daysOfService: [0, 1, 2, 3, 4, 5, 6],
-    days_normalized: [0, 1, 2, 3, 4, 5, 6],
-    originStationCode: "TEN",
-    destinationStationCode: "DG",
-    points: [
+    stops: [
       {
         stationId: "TEN",
+        stationCode: "TEN",
         stationName: "Tirunelveli Junction",
+        arrival: "06:00",
+        departure: "06:00",
+        day: 1,
+        sequence: 1,
         arrivalTime: createDate(6, 0),
-        departureTime: createDate(6, 0),
-        absolute_time: getAbsoluteMinutes(6, 0),
-        absolute_departure_time: getAbsoluteMinutes(6, 0),
-        runtime_day_offset: 0
+        departureTime: createDate(6, 0)
       },
       {
         stationId: "VPT",
+        stationCode: "VPT",
         stationName: "Virudhunagar Junction",
+        arrival: "07:28",
+        departure: "07:30",
+        day: 1,
+        sequence: 2,
         arrivalTime: createDate(7, 28),
-        departureTime: createDate(7, 30),
-        absolute_time: getAbsoluteMinutes(7, 28),
-        absolute_departure_time: getAbsoluteMinutes(7, 30),
-        runtime_day_offset: 0
+        departureTime: createDate(7, 30)
       },
       {
         stationId: "MDU",
+        stationCode: "MDU",
         stationName: "Madurai Junction",
+        arrival: "08:20",
+        departure: "08:25",
+        day: 1,
+        sequence: 3,
         arrivalTime: createDate(8, 20),
-        departureTime: createDate(8, 25),
-        absolute_time: getAbsoluteMinutes(8, 20),
-        absolute_departure_time: getAbsoluteMinutes(8, 25),
-        runtime_day_offset: 0
+        departureTime: createDate(8, 25)
       },
       {
         stationId: "DG",
+        stationCode: "DG",
         stationName: "Dindigul Junction",
+        arrival: "09:45",
+        departure: "09:45",
+        day: 1,
+        sequence: 4,
         arrivalTime: createDate(9, 45),
-        departureTime: createDate(9, 45),
-        absolute_time: getAbsoluteMinutes(9, 45),
-        absolute_departure_time: getAbsoluteMinutes(9, 45),
-        runtime_day_offset: 0
+        departureTime: createDate(9, 45)
       }
     ]
   }
@@ -185,26 +202,18 @@ const TEST_TRAINS = [
 async function main() {
   try {
     console.log('Connecting to MongoDB...');
-    await mongoose.connect(MONGODB_URI, { retryWrites: true, w: 'majority' });
+    await mongoose.connect(MONGODB_URI);
     console.log('✓ Successfully connected to', MONGODB_URI);
 
     console.log('Clearing existing test data (if any)...');
-    const testIds = TEST_TRAINS.map(t => t.id);
-    await Train.deleteMany({ id: { $in: testIds } });
+    const testNumbers = TEST_TRAINS.map(t => t.trainNumber);
+    await Train.deleteMany({ trainNumber: { $in: testNumbers } });
 
     console.log('Inserting comprehensive test data...');
     for (const trainData of TEST_TRAINS) {
-      // populate 'stops' and 'timetable' if they don't exist
-      const fullTrainData = {
-        ...trainData,
-        stops: trainData.points,
-        timetable: trainData.points,
-        days_of_service: trainData.daysOfService
-      };
-      
-      const train = new Train(fullTrainData);
+      const train = new Train(trainData);
       await train.save();
-      console.log(`  + Inserted Train ${train.number}: ${train.name}`);
+      console.log(`  + Inserted Train ${train.trainNumber}: ${train.trainName}`);
     }
 
     console.log('\n✓ Seeding complete! You added 3 realistic train services.');

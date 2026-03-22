@@ -8,15 +8,12 @@ dotenv.config({ path: path.join(process.cwd(), '.env') });
 // Setup model manually here rather than importing to avoid any complex dependency issues with server folder
 const TrainSchema = new mongoose.Schema({
   id: String,
-  number: String,
-  name: String,
+  trainNumber: String,
+  trainName: String,
   type: String,
   color: String,
-  priority: Number,
-  durationMinutes: Number,
-  originStationCode: String,
-  destinationStationCode: String,
-  points: Array,
+  priority: String,
+  stops: Array,
   daysOfService: Array,
 }, { timestamps: true, strict: false });
 
@@ -35,30 +32,30 @@ const fixTrainNames = async () => {
         let updatedCount = 0;
 
         for (const train of trains) {
-            if (!train.name) continue;
+            if (!train.trainName) continue;
 
-            let parsedName = train.name;
+            let parsedName = train.trainName;
             const cutoffMatch = parsedName.match(/\s[A-Z]{2,4}\//);
             if (cutoffMatch) {
-                parsedName = parsedName.substring(0, cutoffMatch.index).trim();
+                parsedName = parsedName.substring(0, cutoffMatch.index || parsedName.length).trim();
             } else {
                 const typeZoneMatch = parsedName.match(/\s(?:Type|Zone):/);
                 if (typeZoneMatch) {
-                    parsedName = parsedName.substring(0, typeZoneMatch.index).trim();
+                    parsedName = parsedName.substring(0, typeZoneMatch.index || parsedName.length).trim();
                 }
             }
 
             parsedName = parsedName.replace(/[\s\-]+$/, '');
 
-            if (train.number && !parsedName.startsWith(train.number)) {
-                parsedName = `${train.number} - ${parsedName}`;
+            if (train.trainNumber && !parsedName.startsWith(train.trainNumber)) {
+                parsedName = `${train.trainNumber} - ${parsedName}`;
             }
 
-            if (parsedName !== train.name) {
-                console.log(`Updating ${train.number}:`);
-                console.log(`  Old: ${train.name}`);
+            if (parsedName !== train.trainName) {
+                console.log(`Updating ${train.trainNumber}:`);
+                console.log(`  Old: ${train.trainName}`);
                 console.log(`  New: ${parsedName}`);
-                train.name = parsedName;
+                train.trainName = parsedName;
                 await train.save();
                 updatedCount++;
             }

@@ -8,24 +8,36 @@ const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/indian
 
 async function main() {
   try {
-    await mongoose.connect(MONGODB_URI, { retryWrites: true, w: 'majority' });
+    await mongoose.connect(MONGODB_URI);
     console.log('Connected to', MONGODB_URI);
 
     const train = new Train({
       id: `T-${Date.now()}`,
-      number: '99999',
-      name: 'Seed Service',
+      trainNumber: '99999',
+      trainName: 'Internal Test Service',
       type: 'EXPRESS',
-      color: '#000000',
-      priority: 1,
-      points: [],
-      daysOfService: [0, 1, 2],
+      color: '#4f46e5',
+      priority: 'P5',
+      daysOfService: [1, 3, 5],
+      stops: [
+        {
+          stationId: 'TVC',
+          stationCode: 'TVC',
+          stationName: 'Thiruvananthapuram',
+          arrival: '10:00',
+          departure: '10:10',
+          day: 1,
+          sequence: 1,
+          arrivalTime: new Date(),
+          departureTime: new Date()
+        }
+      ]
     });
 
     await train.save();
-    console.log('Inserted train', train);
+    console.log('✓ Successfully inserted seed train:', train.trainNumber);
   } catch (err) {
-    console.error('Seed error', err);
+    console.error('✗ Seed error:', err);
   } finally {
     await mongoose.disconnect();
     process.exit(0);

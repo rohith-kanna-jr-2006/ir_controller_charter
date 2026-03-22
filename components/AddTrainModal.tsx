@@ -460,8 +460,12 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
 
         return {
           stationId: stn?.id || `${(p.stationCode || 'UNK').toUpperCase()}_EXTERNAL`,
-          stationName: p.stationName,
-          index: p.index,
+          stationCode: p.stationCode || (stn?.code || (p.stationId?.split('_')[0] || 'UNK')),
+          stationName: p.stationName || stn?.name || 'Unknown',
+          arrival: arrivalTime,
+          departure: departureTime,
+          day: dayOffset + 1,
+          sequence: p.index || 0,
           arrivalTime: arrivalDate,
           departureTime: departureDate,
           runtime_day_offset: dayOffset,
