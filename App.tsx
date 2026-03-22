@@ -524,28 +524,39 @@ const App: React.FC = () => {
     setConfig({ ...newConfig, startTime, duration });
   };
 
-  const handleAddTrain = async (newTrain: TrainPath, options?: { saveToServer?: boolean }) => {
-    console.log("COMMITTING SERVICE TO STATE/API:", newTrain);
+  const handleAddTrain = async (newTrain: TrainPath | TrainPath[], options?: { saveToServer?: boolean }) => {
+    const trainsToAdd = Array.isArray(newTrain) ? newTrain : [newTrain];
+    console.log("STEP 1: LOGGING PARSED DATA FOR ADDITION", trainsToAdd);
+    
     // Optimistic update
-    setTrains(prev => [...prev.filter(t => t.id !== newTrain.id), newTrain]);
+    setTrains(prev => {
+      let next = [...prev];
+      trainsToAdd.forEach(t => {
+        next = [...next.filter(ex => ex.id !== t.id), t];
+      });
+      return next;
+    });
+
     setIsAddModalOpen(false);
 
     try {
-      if (options?.saveToServer === false) {
-        await trainService.saveLocally(newTrain);
-      } else {
-        await trainService.saveTrain(newTrain);
-      }
-      console.log(`✓ Train "${newTrain.trainName}" saved successfully`);
+      const savePromises = trainsToAdd.map(t => 
+        options?.saveToServer === false ? trainService.saveLocally(t) : trainService.saveTrain(t)
+      );
+      await Promise.all(savePromises);
+      console.log(`✓ ${trainsToAdd.length} trains saved successfully`);
     } catch (error) {
-      console.error("Failed to save train, rolling back", error);
-      setTrains(prev => prev.filter(t => t.id !== newTrain.id));
-      alert("Failed to save train. Please try again.");
+      console.error("Failed to add trains, please refresh", error);
+      // rollback using last valid fetch
+      const fresh = await trainService.getAllTrains();
+      setTrains(fresh);
+      alert("Some train records failed to save. Check server connection.");
     }
   };
 
   const handleUpdateTrain = async (updatedTrain: TrainPath) => {
     console.log("UPDATING SERVICE:", updatedTrain);
+    console.log("STEP 6: LOGGING OUTGOING API UPDATE", updatedTrain); // Added log
     // Optimistic update
     setTrains(prev => prev.map(t => t.id === updatedTrain.id ? updatedTrain : t));
     setIsAddModalOpen(false);
@@ -636,19 +647,24 @@ const App: React.FC = () => {
           </div>
         </button>
 
-        <button 
-          onClick={() => setViewMode('TRAINS')}
-          className="group relative bg-slate-800/50 hover:bg-slate-800 border border-slate-700 hover:border-emerald-500 p-10 rounded-[3rem] transition-all flex flex-col items-start text-left shadow-2xl hover:shadow-emerald-500/20 active:scale-95"
-        >
+        <div className="group relative bg-slate-800/50 hover:bg-slate-800 border border-slate-700 hover:border-emerald-500 p-10 rounded-[3rem] transition-all flex flex-col items-start text-left shadow-2xl hover:shadow-emerald-500/20 active:scale-95">
           <div className="w-16 h-16 bg-emerald-600 rounded-3xl flex items-center justify-center mb-8 shadow-lg shadow-emerald-600/30 group-hover:scale-110 transition-transform">
             <svg className="w-8 h-8 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 002 2h2a2 2 0 002-2" /></svg>
           </div>
           <h2 className="text-3xl font-black text-white mb-3">Service Registry</h2>
-          <p className="text-slate-400 font-medium">Add new services, import timetables via PDF/JSON, and manage the complete database of trains and schedules.</p>
-          <div className="mt-8 flex items-center gap-2 text-emerald-400 font-black text-xs uppercase tracking-widest group-hover:translate-x-2 transition-transform">
-            Access Database <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M17 8l4 4m0 0l-4 4m4-4H3" /></svg>
+          <p className="text-slate-400 font-medium mb-8">Add new services, import timetables via PDF/JSON, and manage the complete database of trains and schedules.</p>
+          <div className="flex flex-wrap gap-4 w-full">
+            <button onClick={() => setViewMode('TRAINS')} className="px-6 py-3 bg-slate-700/50 hover:bg-emerald-600 text-white rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all flex items-center gap-2">
+               Registry Database
+            </button>
+            <button onClick={() => { setModalStartTab('EXTRACT'); setIsAddModalOpen(true); }} className="px-6 py-3 bg-indigo-600/20 hover:bg-indigo-600 text-indigo-400 hover:text-white border border-indigo-500/30 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all flex items-center gap-2">
+               Bulk Extract PDF
+            </button>
+            <button onClick={() => { setModalStartTab('IMPORT'); setIsAddModalOpen(true); }} className="px-6 py-3 bg-amber-600/20 hover:bg-amber-600 text-amber-400 hover:text-white border border-amber-500/30 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all flex items-center gap-2">
+               Paste & Import
+            </button>
           </div>
-        </button>
+        </div>
       </div>
     </div>
   );
@@ -681,10 +697,16 @@ const App: React.FC = () => {
               Delete ({selectedForDeletion.size})
             </button>
           ) : (
-            <button onClick={() => { setEditingTrain(null); setIsAddModalOpen(true); }} className="px-6 py-3 bg-indigo-600 text-white font-black text-xs uppercase tracking-widest rounded-2xl shadow-xl shadow-indigo-900/20 hover:bg-indigo-700 transition-all flex items-center gap-2">
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M12 4v16m8-8H4" /></svg>
-              Add New Service
-            </button>
+            <div className="flex gap-2">
+              <button onClick={() => { setModalStartTab('EXTRACT'); setIsAddModalOpen(true); }} className="px-5 py-3 bg-indigo-600/10 text-indigo-600 border border-indigo-200 font-black text-[10px] uppercase tracking-widest rounded-2xl hover:bg-indigo-600 hover:text-white transition-all flex items-center gap-2 shadow-sm">
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" /></svg>
+                Bulk PDF
+              </button>
+              <button onClick={() => { setEditingTrain(null); setModalStartTab('MANUAL'); setIsAddModalOpen(true); }} className="px-6 py-3 bg-indigo-600 text-white font-black text-xs uppercase tracking-widest rounded-2xl shadow-xl shadow-indigo-900/20 hover:bg-indigo-700 transition-all flex items-center gap-2">
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M12 4v16m8-8H4" /></svg>
+                New Service
+              </button>
+            </div>
           )}
         </div>
       </div>

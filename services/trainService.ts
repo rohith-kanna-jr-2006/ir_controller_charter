@@ -98,11 +98,19 @@ class TrainService {
         color: train.color
       };
 
-      fetch(`${this.apiUrl}/api/trains`, {
+      const response = await fetch(`${this.apiUrl}/api/trains`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
-      }).catch(err => console.warn("Sync failed", err));
+      });
+
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        console.error("Server rejected train save:", errData);
+        throw new Error(errData.message || `Server error: ${response.status}`);
+      }
+      
+      console.log(`✓ Sync success for ${payload.trainNumber}`);
     }
   }
 

@@ -1,15 +1,8 @@
 import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
 import { TrainType } from '../types';
 
-// Use worker from package
-try {
-  // @ts-ignore
-  if (typeof window !== 'undefined' && 'URL' in window) {
-    GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.js', 'http://localhost').toString();
-  }
-} catch (e) {
-  // fallback: leave default
-}
+// Use a reliable CDN for the worker to avoid local resolution issues in Vite
+GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.3.136/pdf.worker.min.mjs`;
 
 export const extractTextFromPdfFile = async (file: File): Promise<string> => {
   const arrayBuffer = await file.arrayBuffer();
@@ -49,224 +42,208 @@ export const parseTimetableText = (text: string) => {
   console.log("DEBUG: TOTAL LINES DETECTED:", lines.length);
   if (lines.length === 0) return { trains: [] };
 
-  // STEP 1: DETECT ALL TRAIN SECTIONS
-  // Matches: "12345/Name" OR "Train Name"
-  const headerRegex = /^\s*(?:(\d{4,5})\/|Train\s+)([A-Za-z0-9\s\-\(\)\.,\[\]]+)/i;
-  const sections: { headerLine: string; lines: string[]; text: string }[] = [];
+  // STEP 1: DETECT ALL TRAIN SECTIONS OR USE FULL TEXT
+  // Improved header regex for more formats: "12345/Name", "12345 Name", "Train Name", "[12345] Name"
+  const headerRegex = /^\s*(?:(?:#|T\.?No\.?|Service)?\s*(\d{4,6})[\s\-\/\\\|]+)?([A-Z][A-Za-z0-9\s\-\(\)\.,&]{3,})/i;
   
+  const sections: { headerLine: string; lines: string[]; text: string }[] = [];
   let currentSectionLines: string[] = [];
   let currentHeader = '';
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const match = line.match(headerRegex);
+  lines.forEach((line, idx) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    
+    // Check if this line is likely a header
+    // A header often has a number, OR is uppercase and short, OR starts with "TRAIN"
+    const isExplicitHeader = /^(TRAIN|SERVICE|SCHEDULE|T\.?NO\.?|#)\s+/i.test(trimmed);
+    const hasNumAndName = /^\s*\d{4,6}[\s\-\/\\\|]+[A-Z]/i.test(trimmed);
+    const isLikelyHeader = (isExplicitHeader || hasNumAndName) && trimmed.length < 80;
 
-    if (match) {
-      if (currentSectionLines.length > 0) {
-        sections.push({ 
-          headerLine: currentHeader, 
-          lines: [...currentSectionLines],
-          text: currentSectionLines.join('\n')
-        });
+    if (isLikelyHeader) {
+      if (currentHeader && currentSectionLines.length > 0) {
+        sections.push({ headerLine: currentHeader, lines: currentSectionLines, text: currentSectionLines.join('\n') });
       }
-      currentHeader = line;
-      currentSectionLines = [line];
+      currentHeader = trimmed;
+      currentSectionLines = [];
     } else {
       currentSectionLines.push(line);
     }
+  });
+
+  if (currentHeader || currentSectionLines.length > 0) {
+    sections.push({ headerLine: currentHeader || lines[0], lines: currentSectionLines, text: currentSectionLines.join('\n') });
   }
 
-  if (currentSectionLines.length > 0) {
-    sections.push({ 
-      headerLine: currentHeader, 
-      lines: currentSectionLines,
-      text: currentSectionLines.join('\n')
-    });
-  }
-
+  const finalTrains: any[] = [];
+  const minStopsToCount = 2; // Mandatory: Always generate output if >= 2 stops found
   console.log("DEBUG: SPLIT SECTIONS COUNT:", sections.length);
 
   // Fallback: If no headers matched, treat whole thing as one section
   if (sections.length === 0 || sections.every(s => !s.headerLine)) {
     console.log("DEBUG: NO HEADERS FOUND, USING FALLBACK (FULL TEXT AS SINGLE SECTION)");
     sections.length = 0;
-    sections.push({ headerLine: lines[0], lines, text });
+    sections.push({ headerLine: lines[0] || 'Unknown Header', lines, text: lines.join('\n') });
   }
-
-  const finalTrains: any[] = [];
 
   // STEP 2: PARSE EACH SECTION
   sections.forEach((section, idx) => {
-    const sLines = section.lines;
-    let number = '';
-    let name = '';
-    const match = section.headerLine.match(headerRegex);
+    try {
+      const sLines = section.lines;
+      let number = '';
+      let name = '';
+      const match = section.headerLine.match(headerRegex);
 
-    if (match) {
-      number = match[1]?.trim() || '';
-      name = match[2]?.trim() || section.headerLine;
-    } else {
-      const backupHeader = sLines.find(l => /\b\d{4,5}\b/.test(l) && /-/.test(l));
-      if (backupHeader) {
-        const parts = backupHeader.split('/');
-        if (parts.length > 1) {
-          number = parts[0].match(/\d{4,5}/)?.[0] || '';
-          name = parts.slice(1).join('/').trim();
-        } else {
-          const numMatch = backupHeader.match(/\b(\d{4,5})\b/);
-          number = numMatch ? numMatch[1] : '';
-          name = backupHeader.split(number)[1]?.replace(/^[\s\-\/]+/, '') || backupHeader;
-        }
+      if (match) {
+        number = match[1]?.trim() || '';
+        name = match[2]?.trim() || section.headerLine;
       } else {
-        name = sLines[0]; // Final fallback: first line is name
+        const numMatch = section.headerLine.match(/\b(\d{5})\b/);
+        number = numMatch ? numMatch[1] : '';
+        name = section.headerLine.replace(number, '').trim() || 'Extracted Train';
       }
-    }
 
-    console.log(`DEBUG: SECTION ${idx} PARSING ATTEMPT:`, { number, name, lineCount: sLines.length });
+      if (!number) number = 'T' + Math.floor(10000 + Math.random() * 90000);
 
-    if (!name || name === 'Unknown') {
-      console.log(`DEBUG: SECTION ${idx} FAILED (NO NAME)`);
-      return;
-    }
+      console.log(`DEBUG: SECTION ${idx} PARSING ATTEMPT:`, { number, name, lineCount: sLines.length });
 
-    name = name.split(/\s(?:Type|Zone|Departs):/i)[0].trim().replace(/[\s\-]+$/, '');
+      if (!name || name === 'Unknown') {
+        console.log(`DEBUG: SECTION ${idx} FAILED (NO NAME)`);
+        return;
+      }
 
-    // Improved Start detection: find first line with a station code and time
-    const tableIdx = sLines.findIndex(l => /#?\s*Code\b/i.test(l) || /Station\s+Name/i.test(l));
-    const firstRowIdx = sLines.findIndex(l => /^\s*\d+\s+[A-Z]{2,5}\s+.*\d{1,2}:\d{2}/.test(l));
-    const startIdx = tableIdx >= 0 ? tableIdx + 1 : (firstRowIdx >= 0 ? firstRowIdx : -1);
-    
-    if (startIdx < 0) {
-      console.log(`DEBUG: SECTION ${idx} FAILED (NO TIMETABLE START FOUND)`);
-      return;
-    }
-
-    const intermediateStops: any[] = [];
-    for (let i = startIdx; i < sLines.length; i++) {
-      const row = sLines[i];
-      if (/https?:\/\/|www\.|indiarailinfo|202\d|Generated|Page\s+\d/i.test(row)) continue;
-      if (i > startIdx && row.match(headerRegex)) break;
-
-      const tokens = row.split(/\s+/).filter(Boolean);
-      if (tokens.length < 2) continue;
-
-      const timeMatches = row.match(/(\d{1,2}:\d{2})/g) || [];
-      if (timeMatches.length === 0) continue;
-
-      // New parsing logic: [Index] [Code] [Name...] [Arr] [Dep] ... [Day X]
-      let stationCode = 'UNK';
-      let stationName = '';
-      let arrival = '00:00';
-      let departure = '00:00';
-      let explicitDay = -1;
-
-      // Find all time indices
-      const timeIndices = tokens.map((t, idx) => /^\d{1,2}:\d{2}$/.test(t) ? idx : -1).filter(idx => idx !== -1);
+      // STEP 3: FLEXIBLE ROW PARSING
+      // Locate the start of the timetable. Look for time patterns or "Station" keywords.
+      const tableStartIdx = sLines.findIndex(l => /\b(Code|STN|Stn|Station|Arr|Dep)\b/i.test(l) || /\d{1,2}:\d{2}/.test(l));
+      const currentStart = tableStartIdx >= 0 ? tableStartIdx : 0;
+      const intermediateStops: any[] = [];
       
-      if (timeIndices.length > 0) {
-        const firstTimeIdx = timeIndices[0];
-        
-        // If first token is numeric index, station code is second
-        const hasLeadingIndex = /^\d+$/.test(tokens[0]);
-        stationCode = (hasLeadingIndex ? tokens[1] : tokens[0]).toUpperCase();
-        
-        const nameStart = hasLeadingIndex ? 2 : 1;
-        stationName = tokens.slice(nameStart, firstTimeIdx).join(' ') || stationCode;
-        
-        arrival = tokens[firstTimeIdx];
-        departure = timeIndices.length > 1 ? tokens[timeIndices[1]] : arrival;
+      for (let i = currentStart; i < sLines.length; i++) {
+        const row = sLines[i];
+        const trimmedRow = row.trim();
+        if (/https?:\/\/|www\.|indiarailinfo|202\d|Generated|Page\s+\d/i.test(row)) continue;
+        if (i > currentStart && trimmedRow.match(headerRegex)) break;
 
-        // Check for "Day X" or similar
-        const dayMatch = row.match(/Day\s*(\d+)/i);
-        if (dayMatch) {
-          explicitDay = parseInt(dayMatch[1], 10);
+        const tokens = trimmedRow.split(/\s+/).filter(Boolean);
+        const timeMatches = trimmedRow.match(/(\d{1,2}:\d{2})/g) || [];
+        if (timeMatches.length === 0) continue;
+
+        let stationCode = 'UNK';
+        let stationName = '';
+        const timeIndices = tokens.map((t, idx) => /^\d{1,2}:\d{2}$/.test(t) ? idx : -1).filter(idx => idx !== -1);
+        
+        if (timeIndices.length > 0) {
+          const codeToken = tokens.find(t => /^[A-Z0-9]{2,7}$/.test(t) && !t.includes(':'));
+          if (codeToken) {
+             stationCode = codeToken;
+             const codeIdx = tokens.indexOf(codeToken);
+             stationName = tokens.slice(codeIdx + 1, timeIndices[0]).join(' ') || stationCode;
+          } else {
+             const hasLeadingIndex = /^\d+$/.test(tokens[0]);
+             stationCode = (hasLeadingIndex ? tokens[1] : tokens[0]).toUpperCase();
+             const nameStart = hasLeadingIndex ? 2 : 1;
+             stationName = tokens.slice(nameStart, timeIndices[0]).join(' ') || stationCode;
+          }
+          
+          if (!/^[A-Z0-9]{2,7}$/.test(stationCode)) stationCode = 'UNK';
+
+          intermediateStops.push({ 
+            stationCode, 
+            stationName: stationName.replace(/[^A-Za-z\s]/g, '').trim(),
+            arrival: tokens[timeIndices[0]], 
+            departure: timeIndices.length > 1 ? tokens[timeIndices[1]] : tokens[timeIndices[0]],
+            day: trimmedRow.match(/Day\s*(\d+)/i)?.[1] || -1
+          });
         }
-      } else {
-        continue; // No times found
       }
 
-      intermediateStops.push({ 
-        index: intermediateStops.length + 1,
-        stationCode, 
-        stationName,
-        arrival, 
-        departure,
-        explicitDay
-      });
-    }
+      console.log(`DEBUG: SECTION ${idx} INTERMEDIATE STOPS COUNT:`, intermediateStops.length);
 
-    console.log(`DEBUG: SECTION ${idx} INTERMEDIATE STOPS COUNT:`, intermediateStops.length);
-
-    // Filter and Day Calculation
-    const finalStops: any[] = [];
-    let currentDaySequence = 1;
-    let lastTimeMinutes = -1;
-
-    intermediateStops.forEach((p) => {
-      const sName = p.stationName || '';
-      const sCode = p.stationCode;
-      
-      if (/^\d+$/.test(sName) || sName.length < 2) return;
-      if (['EXT', 'UNK', 'PATH', 'EXTERNAL', 'TERMINATED'].includes(sCode)) return;
-      if (!/^[A-Z0-9]{2,7}$/.test(sCode)) return;
-
-      const timeToUse = p.arrival !== '00:00' ? p.arrival : p.departure;
-      const [h, m] = timeToUse.split(':').map(Number);
-      const totalMinutes = h * 60 + m;
-
-      // Use explicit day if found, otherwise calculate sequentiallly
-      if (p.explicitDay !== -1) {
-        currentDaySequence = p.explicitDay;
-      } else if (lastTimeMinutes !== -1 && totalMinutes < lastTimeMinutes) {
-        currentDaySequence++;
+      const dedupedStops = processIntermediateStops(intermediateStops);
+      if (dedupedStops.length >= minStopsToCount) {
+        finalTrains.push(assembleTrain(number, name, dedupedStops, section.text));
       }
-      
-      finalStops.push({
-        ...p,
-        stationName: sName,
-        stationCode: sCode,
-        day: currentDaySequence,
-        timetable_day: currentDaySequence,
-        actual_day: currentDaySequence,
-        time: p.arrival
-      });
-      lastTimeMinutes = totalMinutes;
-    });
-
-    const dedupedStops = finalStops.filter((s, i, arr) => {
-      if (i > 0 && s.stationCode === arr[i-1].stationCode) return false;
-      return true;
-    });
-
-    console.log(`DEBUG: SECTION ${idx} FINAL DEDUPED STOPS:`, dedupedStops.length);
-
-    if (dedupedStops.length >= 2) {
-      // Guess type
-      let finalType: string = TrainType.EXPRESS;
-      const searchStr = (section.headerLine + ' ' + section.text).toUpperCase();
-      Object.values(TrainType).forEach(t => {
-        if (searchStr.includes(t.replace(/_/g, ' ')) || searchStr.includes(t)) {
-          finalType = t;
-        }
-      });
-
-      finalTrains.push({
-        number: number || '00000',
-        name: name || 'Extracted Service',
-        type: finalType,
-        daysOfService: "Daily",
-        stops: dedupedStops
-      });
+    } catch (err) {
+      console.error(`Error parsing section ${idx}:`, err);
     }
   });
 
-  console.log("DEBUG: FINAL TRAINS FOUND:", finalTrains.length);
-  if (finalTrains.length > 0) {
-    console.log("DEBUG: FIRST TRAIN PREVIEW:", { 
-      number: finalTrains[0].number, 
-      name: finalTrains[0].name, 
-      stopCount: finalTrains[0].stops.length 
+  // LAST RESORT (STEP 4 & 6): If NO trains were found, scan the whole text for ANY stops
+  if (finalTrains.length === 0) {
+    console.log("DEBUG: LAST RESORT SCAN TRIGGERED");
+    const allStops: any[] = [];
+    lines.forEach(line => {
+      const trimmed = line.trim();
+      const timeMatches = trimmed.match(/(\d{1,2}:\d{2})/g) || [];
+      if (timeMatches.length > 0) {
+        const tokens = trimmed.split(/\s+/);
+        const codeToken = tokens.find(t => /^[A-Z0-9]{2,7}$/.test(t) && !t.includes(':'));
+        if (codeToken) {
+          allStops.push({
+            stationCode: codeToken,
+            stationName: tokens.slice(tokens.indexOf(codeToken)+1, tokens.findIndex(t => t.includes(':'))).join(' '),
+            arrival: timeMatches[0],
+            departure: timeMatches.length > 1 ? timeMatches[1] : timeMatches[0],
+            day: -1
+          });
+        }
+      }
     });
+
+    const finalResortStops = processIntermediateStops(allStops);
+    if (finalResortStops.length >= minStopsToCount) {
+      finalTrains.push(assembleTrain('T99999', 'Undetected Service', finalResortStops, text));
+    }
   }
+
   return { trains: finalTrains };
 };
+
+function processIntermediateStops(stops: any[]): any[] {
+  const finalStops: any[] = [];
+  let currentDaySequence = 1;
+  let lastTimeMinutes = -1;
+
+  stops.forEach((p, idx) => {
+    if (!p.stationCode || p.stationCode === 'UNK') return;
+    
+    const [h, m] = p.arrival.split(':').map(Number);
+    const totalMinutes = h * 60 + m;
+
+    if (p.day && p.day !== -1) {
+      currentDaySequence = parseInt(p.day.toString(), 10);
+    } else if (lastTimeMinutes !== -1 && totalMinutes < lastTimeMinutes) {
+      currentDaySequence++;
+    }
+    
+    finalStops.push({
+      ...p,
+      index: idx + 1,
+      day: currentDaySequence,
+      time: p.arrival
+    });
+    lastTimeMinutes = totalMinutes;
+  });
+
+  return finalStops.filter((s, i, arr) => i === 0 || s.stationCode !== arr[i-1].stationCode);
+}
+
+function assembleTrain(number: string, name: string, stops: any[], context: string) {
+  let finalType: TrainType = TrainType.EXPRESS;
+  const searchStr = context.toUpperCase();
+  if (searchStr.includes('RAJ')) finalType = TrainType.RAJDHANI;
+  else if (searchStr.includes('SF') || searchStr.includes('SUPER')) finalType = TrainType.SUPERFAST;
+  else if (searchStr.includes('PASS')) finalType = TrainType.PASSENGER;
+  else if (searchStr.includes('VB') || searchStr.includes('VANDE')) finalType = TrainType.VANDE_BHARAT;
+
+  return {
+    number: number,
+    name: name.trim() || `${number} Service`,
+    type: finalType,
+    daysOfService: [1], 
+    stops: stops,
+    sourceStation: stops[0].stationName, 
+    destinationStation: stops[stops.length - 1].stationName
+  };
+}
+

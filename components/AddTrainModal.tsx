@@ -271,6 +271,7 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
 
   const processLocalExtract = async (files: FileList) => {
     setIsScanning(true);
+    setDetectedTrains([]);
     setScanError(null);
     setScanProgress({ current: 0, total: files.length });
     const [y, m, d] = chartDate.split('-').map(Number);
@@ -306,10 +307,10 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
           const results = mapAiResultToTrains(parsed.trains, stations, y, m, d);
           setDetectedTrains(results);
           setActiveTab('REVIEW');
-        } else {
-          // No trains found in successfully extracted text
-          alert('Extracted text found, but no train schedules could be parsed. Please verify the PDF format or use the MANUAL tab.');
         }
+        
+        // Always show the review tab (Step 6 & 7: No fallback)
+        setActiveTab('REVIEW');
       } else {
         alert('Could not extract any text from the selected files. They might be scanned images without OCR.');
       }
@@ -508,7 +509,8 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
   };
 
   const handleReviewCommit = () => {
-    detectedTrains.forEach(train => onAdd(train, { saveToServer: autoSaveToServer }));
+    if (detectedTrains.length === 0) return;
+    onAdd(detectedTrains, { saveToServer: autoSaveToServer });
     onClose();
   };
 
@@ -579,7 +581,7 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
             <div className="flex border-b border-slate-200 bg-white shadow-sm z-10">
               <button type="button" onClick={() => setActiveTab('MANUAL')} className={`flex-1 py-3 text-[10px] font-black uppercase tracking-widest transition-all ${activeTab === 'MANUAL' ? 'text-indigo-600 border-b-2 border-indigo-600 bg-indigo-50/20' : 'text-slate-400 hover:bg-slate-50'}`}>Manual Adjust</button>
               <button type="button" onClick={() => setActiveTab('EXTRACT')} className={`flex-1 py-3 text-[10px] font-black uppercase tracking-widest transition-all ${activeTab === 'EXTRACT' ? 'text-indigo-600 border-b-2 border-indigo-600 bg-indigo-50/20' : 'text-slate-400 hover:bg-slate-50'}`}>Extract PDF</button>
-              <button type="button" onClick={() => setActiveTab('IMPORT')} className={`flex-1 py-3 text-[10px] font-black uppercase tracking-widest transition-all ${activeTab === 'IMPORT' ? 'text-indigo-600 border-b-2 border-indigo-600 bg-indigo-50/20' : 'text-slate-400 hover:bg-slate-50'}`}>Text Batch</button>
+              <button type="button" onClick={() => setActiveTab('IMPORT')} className={`flex-1 py-3 text-[10px] font-black uppercase tracking-widest transition-all ${activeTab === 'IMPORT' ? 'text-indigo-600 border-b-2 border-indigo-600 bg-indigo-50/20' : 'text-slate-400 hover:bg-slate-50'}`}>Paste Timetable</button>
               {detectedTrains.length > 0 && (
                 <button type="button" onClick={() => setActiveTab('REVIEW')} className={`flex-1 py-3 text-[10px] font-black uppercase tracking-widest transition-all ${activeTab === 'REVIEW' ? 'text-amber-600 border-b-2 border-amber-600 bg-amber-50/20' : 'text-slate-400 hover:bg-slate-50'}`}>Review Results</button>
               )}
@@ -638,7 +640,7 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                     className="w-full h-48 p-4 bg-slate-50 border border-slate-100 rounded-2xl text-[11px] font-mono outline-none custom-scrollbar focus:bg-white focus:ring-2 focus:ring-indigo-500/10 transition-all"
                     value={bulkText}
                     onChange={e => setBulkText(e.target.value)}
-                    placeholder="Paste messy text copied from PDF here... (e.g. Train 12623, MAS 23:00, TVC 11:00)"
+                    placeholder="Paste messy text copied from PDF or websites here... (e.g. Train 12623, MAS 23:00, TVC 11:00)"
                   />
                   <div className="flex gap-3">
                     <button
