@@ -46,6 +46,7 @@ export interface Stop {
   stationId: string; 
   arrivalTime: Date;
   departureTime: Date;
+  km?: number;
 }
 
 export interface TrainPath {
@@ -87,3 +88,17 @@ export interface ChartConfig {
   startTime: number;
   duration: number;
 }
+
+export const parseConfigDate = (dateStr: string): Date => {
+  if (!dateStr) return new Date();
+  const parts = dateStr.split('-');
+  if (parts.length === 3) {
+    if (parts[0].length === 4) {
+      return new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
+    }
+    if (parts[2].length === 4) {
+      return new Date(parseInt(parts[2]), parseInt(parts[1]) - 1, parseInt(parts[0]));
+    }
+  }
+  return new Date(dateStr);
+};

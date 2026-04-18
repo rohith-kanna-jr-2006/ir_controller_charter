@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { TrainPath, TrainType, Station, Stop, ChartConfig } from '../types';
+import { TrainPath, TrainType, Station, Stop, ChartConfig, parseConfigDate } from '../types';
 import { TRAIN_PRIORITY_MAP, DIVISIONS } from '../constants';
 import { extractTextFromPdfFile, parseTimetableText } from '../services/pdfExtractor';
 
@@ -60,24 +60,45 @@ const findStationGlobally = (stationId: string): Station | undefined => {
     const found = div.stations.find(s => s.id === stationId);
     if (found) return found;
   }
+  // Handle virtual stations
+  if (stationId.includes('_EXT')) {
+     const code = stationId.split('_EXT')[0];
+     return { id: stationId, name: code, code, km: 0 };
+  }
   return undefined;
 };
 
+const normalizeSName = (n: string) => n.trim().toLowerCase().replace(/\b(junction|jn|jnc|road|rd|station|stn|hb|halt|central|cantt)\b/g, '').replace(/[^a-z]/g, '').trim();
+
 const findStationByCode = (code: string, priorityStations?: Station[]): Station | null => {
   if (!code) return null;
-  const cleanCode = code.trim().toUpperCase().replace(/[^A-Z]/g, '');
-  if (!cleanCode) return null;
-
+  const cleanCode = code.trim().toUpperCase().replace(/[()]/g, '').replace(/[^A-Z0-9]/g, '');
+  if (cleanCode.length < 2) return null;
+  
   if (priorityStations) {
-    const local = priorityStations.find(s => s.code === cleanCode);
-    if (local) return local;
+    const found = priorityStations.find(s => s.code.toUpperCase() === cleanCode);
+    if (found) return found;
   }
 
-  for (const div of DIVISIONS) {
-    const match = div.stations.find(s => s.code.toUpperCase() === cleanCode);
-    if (match) return match;
+  const globalSet = DIVISIONS.flatMap(d => d.stations);
+  return globalSet.find(s => s.code.toUpperCase() === cleanCode) || null;
+};
+
+const findStationByName = (name: string, priorityStations?: Station[]): Station | null => {
+  if (!name || name.length < 2) return null;
+  const target = normalizeSName(name);
+  if (!target) return null;
+  
+  if (priorityStations) {
+    const found = priorityStations.find(s => normalizeSName(s.name) === target);
+    if (found) return found;
   }
-  return null;
+
+  const globalSet = DIVISIONS.flatMap(d => d.stations);
+  const exact = globalSet.find(s => normalizeSName(s.name) === target);
+  if (exact) return exact;
+
+  return globalSet.find(s => normalizeSName(s.name).includes(target) || target.includes(normalizeSName(s.name))) || null;
 };
 
 const normalizeRailwayTime = (timeStr: string): string | null => {
@@ -134,25 +155,41 @@ const parseDaysOfService = (daysStr: any): number[] => {
   if (Array.isArray(daysStr)) return daysStr;
   if (!daysStr || typeof daysStr !== 'string') return [0, 1, 2, 3, 4, 5, 6];
 
-  const normalized = daysStr.toLowerCase().trim();
-  if (normalized === 'daily') return [0, 1, 2, 3, 4, 5, 6];
+  const s = daysStr.toUpperCase().trim();
+  const allDays = [0, 1, 2, 3, 4, 5, 6];
+  if (s.includes('DAILY') && !s.includes('EXCEPT')) return allDays;
 
-  const daysMap: Record<string, number> = {
-    'sun': 0, 'mon': 1, 'tue': 2, 'wed': 3, 'thu': 4, 'fri': 5, 'sat': 6,
-    'sunday': 0, 'monday': 1, 'tuesday': 2, 'wednesday': 3, 'thursday': 4, 'friday': 5, 'saturday': 6
+  const dayMap: Record<string, number> = {
+    'MON': 1, 'TUE': 2, 'WED': 3, 'THU': 4, 'FRI': 5, 'SAT': 6, 'SUN': 0,
+    'MONDAY': 1, 'TUESDAY': 2, 'WEDNESDAY': 3, 'THURSDAY': 4, 'FRIDAY': 5, 'SATURDAY': 6, 'SUNDAY': 0
   };
 
-  if (normalized.startsWith('except ')) {
-    const excludedStr = normalized.replace('except ', '').trim();
-    const excludedParts = excludedStr.split(/[\s,]+/).map(d => d.trim().substring(0, 3));
-    const excludedNums = excludedParts.map(d => daysMap[d]).filter(d => d !== undefined);
-    const allDays = [0, 1, 2, 3, 4, 5, 6];
-    return allDays.filter(d => !excludedNums.includes(d));
+  let detected: number[] = [];
+  
+  // Case 1: IR Mask like "M . W . . . S" or "M T W T F S S"
+  const maskMatch = s.match(/[MTWFS][\s.]+[MTWFS][\s.]+[MTWFS][\s.]+[MTWFS][\s.]+[MTWFS][\s.]+[MTWFS][\s.]+[MTWFS]/);
+  if (maskMatch) {
+    const mask = maskMatch[0].replace(/\s+/g, ''); // e.g. M.W..S.
+    const daysArr = [1, 2, 3, 4, 5, 6, 0]; // IR typically starts M-T-W-T-F-S-S
+    for(let i=0; i<7; i++) if (mask[i] !== '.') detected.push(daysArr[i]);
+    if (detected.length > 0) return detected.sort();
   }
 
-  const parts = normalized.split(/[\s,]+/).map(d => d.trim().substring(0, 3));
-  const nums = parts.map(d => daysMap[d]).filter(d => d !== undefined);
-  return nums.length > 0 ? nums : [0, 1, 2, 3, 4, 5, 6];
+  // Case 2: Named Days
+  Object.entries(dayMap).forEach(([name, val]) => {
+    if (s.includes(name) && !detected.includes(val)) detected.push(val);
+  });
+
+  // Case 3: "Except" logic
+  if (s.includes('EXCEPT')) {
+    const excluded: number[] = [];
+    Object.entries(dayMap).forEach(([name, val]) => {
+      if (s.split('EXCEPT')[1]?.includes(name)) excluded.push(val);
+    });
+    if (excluded.length > 0) return allDays.filter(d => !excluded.includes(d));
+  }
+
+  return detected.length > 0 ? detected.sort() : allDays;
 };
 
 const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, onUpdate, stations, chartDate, initialTrain, startTab }) => {
@@ -169,6 +206,7 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
   const [detectedTrains, setDetectedTrains] = useState<TrainPath[]>([]);
   const [expandedReviewTrainId, setExpandedReviewTrainId] = useState<string | null>(null);
   const [autoSaveToServer, setAutoSaveToServer] = useState<boolean>(true);
+  const [direction, setDirection] = useState<'UP' | 'DOWN' | undefined>(undefined);
   const [isScanning, setIsScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState({ current: 0, total: 0 });
   const [scanError, setScanError] = useState<{ message: string } | null>(null);
@@ -196,22 +234,19 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
         setColor(initialTrain.color || TYPE_COLORS[(initialTrain.type as TrainType) || TrainType.EXPRESS]);
         setPriority(initialTrain.priority || TRAIN_PRIORITY_MAP[(initialTrain.type as TrainType) || TrainType.EXPRESS]);
         setDaysOfService([...(initialTrain.daysOfService || [0, 1, 2, 3, 4, 5, 6])]);
-
-        const [y, m, d] = chartDate.split('-').map(Number);
-        const chartBase = new Date(y, m - 1, d);
+        setDirection(initialTrain.direction);
 
         setStops((initialTrain.stops || []).map(p => {
           const stn = findStationGlobally(p.stationId);
-          const pDate = new Date(p.arrivalTime);
-          const diffTime = pDate.getTime() - chartBase.getTime();
-          const dayOffset = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-
+          // ALWAYS rely on the .day field if available, or calculate relative to first stop
+          const pDate = p.arrivalTime instanceof Date ? p.arrivalTime : new Date(p.arrivalTime);
+          
           return {
             stationId: p.stationId,
             codeInput: stn?.code || '',
-            dayOffset: Math.max(0, dayOffset),
-            arrivalTime: p.arrivalTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
-            departureTime: p.departureTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
+            dayOffset: Math.max(0, (p.day || 1) - 1),
+            arrivalTime: pDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
+            departureTime: (p.departureTime instanceof Date ? p.departureTime : new Date(p.departureTime)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
           };
         }));
         setActiveTab('MANUAL');
@@ -220,6 +255,7 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
         const defaultType = TrainType.VANDE_BHARAT;
         setType(defaultType); setColor(TYPE_COLORS[defaultType]); setPriority(TRAIN_PRIORITY_MAP[defaultType]);
         setDaysOfService([0, 1, 2, 3, 4, 5, 6]);
+        setDirection(undefined);
         setStops([{ stationId: stations[0]?.id || '', codeInput: stations[0]?.code || '', dayOffset: 0, arrivalTime: '08:00', departureTime: '08:05' }]);
         setActiveTab(startTab || 'MANUAL');
       }
@@ -245,11 +281,14 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
 
   const handleCodeChange = (index: number, code: string) => {
     const newStops = [...stops];
-    newStops[index].codeInput = code.toUpperCase();
-    const station = findStationByCode(code, stations);
+    const upCode = code.toUpperCase().trim();
+    newStops[index].codeInput = upCode;
+    const station = findStationByCode(upCode, stations);
     if (station) {
       newStops[index].stationId = station.id;
-      newStops[index].codeInput = station.code; // normalize exact code
+      newStops[index].codeInput = station.code;
+    } else if (upCode.length >= 3) {
+      newStops[index].stationId = `${upCode}_EXT`;
     }
     setStops(newStops);
   };
@@ -265,8 +304,74 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
   };
 
   const processFiles = async (files: FileList) => {
-    // no AI, just delegate to local extractor
-    await processLocalExtract(files);
+    // Default to n8n if available, else local
+    if (import.meta.env.VITE_N8N_WEBHOOK_URL) {
+      await processWithN8n(files);
+    } else {
+      await processLocalExtract(files);
+    }
+  };
+
+  const processWithN8n = async (files: FileList) => {
+    setIsScanning(true);
+    setDetectedTrains([]);
+    setScanError(null);
+    setScanProgress({ current: 0, total: files.length });
+
+    const chartBaseDate = parseConfigDate(chartDate);
+    const y = chartBaseDate.getFullYear();
+    const m = chartBaseDate.getMonth() + 1;
+    const d = chartBaseDate.getDate();
+
+    try {
+      const fileArray = Array.from(files);
+      const results: TrainPath[] = [];
+
+      for (let i = 0; i < fileArray.length; i++) {
+        const file = fileArray[i];
+        setScanProgress({ current: i + 1, total: fileArray.length });
+
+        const formData = new FormData();
+        formData.append('data', file);
+
+        const response = await fetch(import.meta.env.VITE_N8N_WEBHOOK_URL, {
+          method: 'POST',
+          body: formData,
+        });
+
+        if (!response.ok) {
+          throw new Error(`n8n extraction failed with status ${response.status}`);
+        }
+
+        const data = await response.json();
+        console.log(`STEP 10: DEBUG LOGGING - n8n AI Response for ${file.name}:`, data);
+        
+        const parsedTrains = Array.isArray(data) ? data : [data];
+        
+        // Log extracted text (first 500 chars)
+        const sampleText = parsedTrains[0]?.json?.rawText || parsedTrains[0]?.rawText || "";
+        console.log(`STEP 10: DEBUG LOGGING - Extracted Text (First 500 chars):`, sampleText.substring(0, 500));
+
+        const mapped = mapAiResultToTrains(parsedTrains.map(t => t.json || t), stations, y, m, d);
+        
+        console.log(`STEP 10: DEBUG LOGGING - Cleaned Data for ${file.name}:`, mapped);
+        results.push(...mapped);
+      }
+
+      if (results.length > 0) {
+        setDetectedTrains(results);
+        setActiveTab('REVIEW');
+      } else {
+        alert('n8n returned no train data. Please check the PDF content.');
+      }
+    } catch (err: any) {
+      console.error('n8n extraction failed:', err);
+      setScanError({ message: `AI Extraction Failed: ${err.message}. Falling back to local extraction.` });
+      // Fallback
+      await processLocalExtract(files);
+    } finally {
+      setIsScanning(false);
+    }
   };
 
   const processLocalExtract = async (files: FileList) => {
@@ -274,7 +379,10 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
     setDetectedTrains([]);
     setScanError(null);
     setScanProgress({ current: 0, total: files.length });
-    const [y, m, d] = chartDate.split('-').map(Number);
+    const chartBaseDate = parseConfigDate(chartDate);
+    const y = chartBaseDate.getFullYear();
+    const m = chartBaseDate.getMonth() + 1;
+    const d = chartBaseDate.getDate();
 
     try {
       const fileArray = Array.from(files);
@@ -387,7 +495,10 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
     });
 
     if (newPoints.length > 0) {
-      const [y, m, d] = chartDate.split('-').map(Number);
+      const chartBaseDate = parseConfigDate(chartDate);
+      const y = chartBaseDate.getFullYear();
+      const m = chartBaseDate.getMonth() + 1;
+      const d = chartBaseDate.getDate();
       const tempTrain: TrainPath = {
         id: `M-${Date.now()}`,
         trainNumber: 'MANUAL',
@@ -403,13 +514,14 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
           departure: p.departureTime,
           day: p.dayOffset + 1,
           sequence: p.index,
-          arrivalTime: new Date(y, m-1, d, parseInt(p.arrivalTime.split(':')[0]), parseInt(p.arrivalTime.split(':')[1])),
-          departureTime: new Date(y, m-1, d, parseInt(p.departureTime.split(':')[0]), parseInt(p.departureTime.split(':')[1]))
+          arrivalTime: new Date(`2026-01-01T${p.arrivalTime.split(':')[0].padStart(2, '0')}:${p.arrivalTime.split(':')[1].padStart(2, '0')}:00+05:30`),
+          departureTime: new Date(`2026-01-01T${p.departureTime.split(':')[0].padStart(2, '0')}:${p.departureTime.split(':')[1].padStart(2, '0')}:00+05:30`)
         })),
         daysOfService: [...daysOfService]
       };
 
       tempTrain.stops.forEach(p => {
+        // Adjust the date parts of the Date objects correctly relative to Jan 1st
         p.arrivalTime.setDate(p.arrivalTime.getDate() + ((p.day || 1) - 1));
         p.departureTime.setDate(p.departureTime.getDate() + ((p.day || 1) - 1));
       });
@@ -420,6 +532,7 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
   };
 
   const mapAiResultToTrains = (trains: any[], stations: Station[], y: number, m: number, d: number): TrainPath[] => {
+    let previousKm = 0;
     return trains.map((t: any) => {
       const typeStr = (t.type || '').toUpperCase();
       // match against TrainType keys, preferring longer names first to avoid
@@ -437,32 +550,39 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
     ) as TrainType) || TrainType.EXPRESS;
 
       const stopsToMap = t.stops || t.points || [];
-      const mappedPoints = stopsToMap.map((p: any) => {
-        const stn = findStationByCode(p.stationCode, stations);
-        const rawArr = p.arrival || p.departure || '00:00';
-        const rawDep = p.departure || p.arrival || '00:00';
+      const mappedPoints = stopsToMap.map((p: any, idx: number) => {
+        let stn = findStationByCode(p.stationCode, stations);
+        if (!stn && p.stationName) stn = findStationByName(p.stationName, stations);
+        
+        // FORCED SELECTION (STEP 4)
+        const finalStationId = stn?.id || `${(p.stationCode || 'UNK').trim().toUpperCase().split(' ')[0]}_EXT`;
+        const finalStationName = stn?.name || (p.stationName || p.stationCode || 'Unknown Station');
+        const finalStationCode = stn?.code || (p.stationCode || 'EXT');
 
-        const arrivalTime = normalizeRailwayTime(rawArr) || '00:00';
-        const departureTime = normalizeRailwayTime(rawDep) || '00:00';
+        let rawArr = (p.arrival || p.departure || '').trim();
+        let rawDep = (p.departure || p.arrival || '').trim();
+        if (rawArr === '--' || rawArr === 'source') rawArr = rawDep;
+        if (rawDep === '--' || rawDep === 'dest') rawDep = rawArr;
+
+        // STEP 5: FIX ARRIVAL/DEPARTURE + VALIDATION
+        let arrivalTime = normalizeRailwayTime(rawArr) || '00:00';
+        let departureTime = normalizeRailwayTime(rawDep) || '00:00';
+        if (arrivalTime === '00:00' && departureTime !== '00:00') arrivalTime = departureTime;
+        if (departureTime === '00:00' && arrivalTime !== '00:00') departureTime = arrivalTime;
 
         const [ah, am] = arrivalTime.split(':').map(Number);
         const [dh, dm] = departureTime.split(':').map(Number);
 
         const dayOffset = (p.day && p.day > 0) ? p.day - 1 : 0;
-
-        const arrivalDate = new Date(y, m - 1, d, ah, am);
+        const arrivalDate = new Date(`2026-01-01T${ah.toString().padStart(2, '0')}:${am.toString().padStart(2, '0')}:00+05:30`);
         arrivalDate.setDate(arrivalDate.getDate() + dayOffset);
-
-        const departureDate = new Date(y, m - 1, d, dh, dm);
+        const departureDate = new Date(`2026-01-01T${dh.toString().padStart(2, '0')}:${dm.toString().padStart(2, '0')}:00+05:30`);
         departureDate.setDate(departureDate.getDate() + dayOffset);
 
-        const absoluteArrival = (dayOffset * 1440) + (ah * 60) + am;
-        const absoluteDeparture = (dayOffset * 1440) + (dh * 60) + dm;
-
-        return {
-          stationId: stn?.id || `${(p.stationCode || 'UNK').toUpperCase()}_EXTERNAL`,
-          stationCode: p.stationCode || (stn?.code || (p.stationId?.split('_')[0] || 'UNK')),
-          stationName: p.stationName || stn?.name || 'Unknown',
+        const mappedPoint = {
+          stationId: finalStationId,
+          stationCode: finalStationCode,
+          stationName: finalStationName,
           arrival: arrivalTime,
           departure: departureTime,
           day: dayOffset + 1,
@@ -470,12 +590,10 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
           arrivalTime: arrivalDate,
           departureTime: departureDate,
           runtime_day_offset: dayOffset,
-          timetable_day: p.timetable_day,
-          actual_day: p.actual_day,
-          time: p.time,
-          absolute_time: absoluteArrival,
-          absolute_departure_time: absoluteDeparture
+          km: p.km !== undefined ? p.km : (stn?.km !== undefined ? stn.km : (idx === 0 ? 0 : previousKm + 10))
         };
+        previousKm = (stn?.km !== undefined ? stn.km : (p.km !== undefined ? p.km : (idx === 0 ? 0 : previousKm + 10)));
+        return mappedPoint;
       });
 
       const normalizedDays = parseDaysOfService(t.daysOfService || 'Daily');
@@ -497,7 +615,10 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
 
   const handleTextImport = () => {
     if (!bulkText.trim()) return;
-    const [y, m, d] = chartDate.split('-').map(Number);
+    const chartBaseDate = parseConfigDate(chartDate);
+    const y = chartBaseDate.getFullYear();
+    const m = chartBaseDate.getMonth() + 1;
+    const d = chartBaseDate.getDate();
     const parsed = parseTimetableText(bulkText);
     if (parsed && parsed.trains && parsed.trains.length > 0) {
       const results = mapAiResultToTrains(parsed.trains, stations, y, m, d);
@@ -508,23 +629,41 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
     }
   };
 
-  const handleReviewCommit = () => {
+  const handleReviewCommit = async () => {
     if (detectedTrains.length === 0) return;
-    onAdd(detectedTrains, { saveToServer: autoSaveToServer });
-    onClose();
+    
+    // STEP 7: GRAPH & BACKEND SAFETY - Require at least 2 stops for a valid service
+    const validTrains = detectedTrains.filter(t => t.stops && t.stops.length >= 2);
+    
+    console.log("STEP 6: DEBUG LOGGING - COMMITTING BATCH PAYLOAD", validTrains);
+    
+    if (validTrains.length > 0) {
+      try {
+        await onAdd(validTrains, { saveToServer: autoSaveToServer });
+        onClose();
+      } catch (err) {
+        console.error("Batch commit failed:", err);
+        alert("Failed to save some trains to the server. They might have missing data or the server is unreachable.");
+      }
+    } else {
+      alert('No valid trains found to commit. Each train must have at least 2 stops to be saved.');
+    }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const [y, m, d] = chartDate.split('-').map(Number);
+    const chartBaseDate = parseConfigDate(chartDate);
+    const y = chartBaseDate.getFullYear();
+    const m = chartBaseDate.getMonth() + 1;
+    const d = chartBaseDate.getDate();
     const formatted = stops.map(p => {
       const [ah, am] = (p.arrivalTime || "00:00").split(':').map(Number);
       const [dh, dm] = (p.departureTime || "00:00").split(':').map(Number);
 
-      const arrivalDate = new Date(y, m - 1, d, ah, am);
+      const arrivalDate = new Date(`2026-01-01T${ah.toString().padStart(2, '0')}:${am.toString().padStart(2, '0')}:00+05:30`);
       arrivalDate.setDate(arrivalDate.getDate() + (p.dayOffset || 0));
 
-      const departureDate = new Date(y, m - 1, d, dh, dm);
+      const departureDate = new Date(`2026-01-01T${dh.toString().padStart(2, '0')}:${dm.toString().padStart(2, '0')}:00+05:30`);
       departureDate.setDate(departureDate.getDate() + (p.dayOffset || 0));
 
       return {
@@ -544,15 +683,25 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
 
     const trainData: TrainPath = {
       id: trainId,
-      trainNumber: (trainNumber || '00000').toString().trim(),
-      trainName: trainName || 'Manual Entry', 
+      trainNumber: (trainNumber || 'T-' + Date.now()).toString().trim(), // STEP 1: GUARANTEE NUMBER
+      trainName: trainName || 'Imported Train', // STEP 1: FALLBACK NAME
       type, color, priority, 
-      stops: formatted as any,
+      direction,
+      stops: (formatted && formatted.length > 0) ? formatted as any : [], 
       daysOfService: [...daysOfService].sort(),
     };
-    if (initialTrain && onUpdate) onUpdate(trainData);
-    else onAdd(trainData, { saveToServer: autoSaveToServer });
-    onClose();
+
+    // STEP 6: DEBUG LOGGING - SINGLE COMMIT
+    console.log("STEP 6: DEBUG LOGGING - COMMITTING SINGLE TRAIN", trainData);
+
+    try {
+      if (initialTrain && onUpdate) await onUpdate(trainData);
+      else await onAdd(trainData, { saveToServer: autoSaveToServer });
+      onClose();
+    } catch (err) {
+      console.error("Manual commit failed:", err);
+      alert("Failed to save train. Please check the data and try again.");
+    }
   };
 
   if (!isOpen) return null;
@@ -564,7 +713,7 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
           <div className="flex items-center gap-3 overflow-hidden">
             <div className="w-5 h-5 rounded flex-shrink-0 border border-white/20 shadow-inner" style={{ backgroundColor: color }}></div>
             <span className="text-xs font-black uppercase tracking-widest truncate">
-              {activeTab === 'REVIEW' ? `Review Batch (${detectedTrains.length} Services)` : initialTrain ? `Modify: ${initialTrain.number}` : 'Long-Distance Service Setup'}
+              {activeTab === 'REVIEW' ? `Review Batch (${detectedTrains.length} Services)` : initialTrain ? `Modify: ${initialTrain.trainNumber}` : 'Long-Distance Service Setup'}
             </span>
           </div>
           <div className="flex gap-2">
@@ -621,9 +770,15 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                     </div>
                     <h4 className="text-slate-900 font-black text-lg mb-2">Local PDF Extractor</h4>
                     <p className="text-slate-500 text-xs mb-8 max-w-[280px] mx-auto font-medium">Select one or more timetable PDFs and extract schedules directly in your browser.</p>
-                    <div className="flex items-center justify-center gap-3">
-                      <button type="button" onClick={() => fileInputRef.current?.click()} className="px-6 py-3 bg-indigo-600 text-white font-black text-xs uppercase tracking-widest rounded-2xl shadow-xl hover:bg-indigo-700 transition-all active:scale-95">Select Files</button>
-                      <button type="button" onClick={async () => { if (fileInputRef.current?.files && fileInputRef.current.files.length > 0) { await processLocalExtract(fileInputRef.current.files); } else fileInputRef.current?.click(); }} className="px-4 py-3 bg-slate-100 text-slate-700 font-black text-xs uppercase tracking-widest rounded-2xl shadow-sm hover:bg-slate-200 transition-all active:scale-95">Extract Locally</button>
+                    <div className="flex flex-col items-center justify-center gap-3 w-full">
+                      <button type="button" onClick={() => fileInputRef.current?.click()} className="w-full max-w-[240px] px-6 py-3 bg-indigo-600 text-white font-black text-xs uppercase tracking-widest rounded-2xl shadow-xl hover:bg-indigo-700 transition-all active:scale-95 flex items-center justify-center gap-2">
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" /></svg>
+                        Upload & Extract (AI)
+                      </button>
+                      <div className="flex gap-2 w-full max-w-[240px]">
+                        <button type="button" onClick={async () => { if (fileInputRef.current?.files && fileInputRef.current.files.length > 0) { await processLocalExtract(fileInputRef.current.files); } else fileInputRef.current?.click(); }} className="flex-1 px-4 py-3 bg-slate-100 text-slate-700 font-black text-[9px] uppercase tracking-widest rounded-2xl shadow-sm hover:bg-slate-200 transition-all active:scale-95">Offline Mode</button>
+                        <button type="button" onClick={() => setActiveTab('IMPORT')} className="flex-1 px-4 py-3 bg-slate-100 text-slate-700 font-black text-[9px] uppercase tracking-widest rounded-2xl shadow-sm hover:bg-slate-200 transition-all active:scale-95">Paste Text</button>
+                      </div>
                     </div>
                     <input type="file" ref={fileInputRef} multiple className="hidden" accept=".pdf,image/*" onChange={e => { if (e.target.files && e.target.files.length > 0) processFiles(e.target.files); }} />
                   </div>
@@ -702,7 +857,7 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                                   const stn = findStationGlobally(p.stationId);
                                   return {
                                     stationId: p.stationId,
-                                    codeInput: stn?.code || 'UNK',
+                                    codeInput: p.stationCode || stn?.code || 'UNK',
                                     dayOffset: (p.day || 1) - 1,
                                     arrivalTime: p.arrivalTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
                                     departureTime: p.departureTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
@@ -764,7 +919,7 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                 </div>
               ) : (
                 <form id="train-form" onSubmit={handleSubmit} className="space-y-5">
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className="grid grid-cols-3 gap-4">
                     <div>
                       <label className="block text-[9px] font-black text-slate-400 uppercase mb-1">Train Number</label>
                       <input required type="text" className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm font-black outline-none focus:border-indigo-500 shadow-sm" value={trainNumber} onChange={e => setTrainNumber(e.target.value)} />
@@ -773,6 +928,14 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                       <label className="block text-[9px] font-black text-slate-400 uppercase mb-1">Class/Category</label>
                       <select className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none" value={type} onChange={e => handleTypeChange(e.target.value as TrainType)}>
                         {Object.keys(TrainType).map(t => <option key={t} value={t}>{t.replace(/_/g, ' ')}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[9px] font-black text-slate-400 uppercase mb-1">Direction</label>
+                      <select className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none" value={direction || ''} onChange={e => setDirection(e.target.value as 'UP' | 'DOWN' || undefined)}>
+                        <option value="">Auto Select</option>
+                        <option value="UP">UP</option>
+                        <option value="DOWN">DOWN</option>
                       </select>
                     </div>
                   </div>
@@ -865,6 +1028,11 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                                   <option key={s.id} value={s.id}>{s.name} ({s.code})</option>
                                 ))}
                               </optgroup>
+                              {point.stationId && point.stationId.includes('_EXT') && (
+                                <optgroup label="External / Virtual">
+                                  <option value={point.stationId}>{point.codeInput || point.stationId.split('_EXT')[0]} (External)</option>
+                                </optgroup>
+                              )}
                             </select>
                             <div className="flex gap-1">
                               <input 

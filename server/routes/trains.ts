@@ -15,7 +15,23 @@ router.get('/', async (req: Request, res: Response) => {
     if (type) query.type = type;
     if (trainNumber) query.trainNumber = { $regex: trainNumber, $options: 'i' };
 
-    const trains = await Train.find(query).sort({ priority: 1, createdAt: -1 });
+    let trains = await Train.find(query); // Fetch without Mongoose sort for priority
+
+    // Apply custom sorting for priority and then trainNumber
+    trains = trains.sort((a, b) => {
+      const pA_num = parseInt((a.priority || 'P9').replace(/\D/g, ''), 10) || 9;
+      const pB_num = parseInt((b.priority || 'P9').replace(/\D/g, ''), 10) || 9;
+      
+      if (pA_num !== pB_num) return pA_num - pB_num;
+      // If priorities are the same, sort by createdAt (descending)
+      if (a.createdAt && b.createdAt) {
+        if (a.createdAt < b.createdAt) return 1;
+        if (a.createdAt > b.createdAt) return -1;
+      }
+      // Fallback to trainNumber if priorities and createdAt are identical or missing
+      return (a.trainNumber || '').localeCompare(b.trainNumber || '', undefined, { numeric: true, sensitivity: 'base' });
+    });
+
     res.json(trains);
   } catch (error) {
     console.error('Error fetching trains:', error);
@@ -68,24 +84,33 @@ const validateAndCleanTrainData = (data: any): any => {
       const stationCodeClean = stop.stationCode ? stop.stationCode.trim().toUpperCase() : '';
 
       // Add internal fields for front-end compatibility
-      const baseDate = new Date('2026-03-22T00:00:00Z');
+      // BASE DATE: Use a stable UTC one (2026-01-01T00:00:00Z)
+      // This BASE date is for STORAGE consistency, UI shifts it anyway.
+      // BASE DATE: Use a stable UTC one (2026-01-01T00:00:00Z)
+      const stableBase = new Date('2026-01-01T00:00:00Z');
+      const stopDay = stop.day || 1;
+      
       const [aH, aM] = (stop.arrival || '00:00').split(':').map(Number);
       const [dH, dM] = (stop.departure || '00:00').split(':').map(Number);
       
-      const arrivalDate = new Date(baseDate);
-      arrivalDate.setUTCHours(aH, aM, 0, 0);
-      arrivalDate.setUTCDate(arrivalDate.getUTCDate() + (stop.day || 1) - 1);
+      // IST OFFSET: +5:30 hours in ms (5.5 * 3600 * 1000)
+      const IST_OFFSET = 19800000;
 
-      const departureDate = new Date(baseDate);
-      departureDate.setUTCHours(dH, dM, 0, 0);
-      departureDate.setUTCDate(departureDate.getUTCDate() + (stop.day || 1) - 1);
+      // Construct dates: Use explicit +05:30 offset for Indian Standard Time
+      const arrivalDate = (stop.arrivalTime && !isNaN(new Date(stop.arrivalTime).getTime())) 
+        ? new Date(stop.arrivalTime) 
+        : new Date(`2026-01-0${stopDay}T${stop.arrival || '00:00'}:00+05:30`);
+
+      const departureDate = (stop.departureTime && !isNaN(new Date(stop.departureTime).getTime())) 
+        ? new Date(stop.departureTime) 
+        : new Date(`2026-01-0${stopDay}T${stop.departure || '00:00'}:00+05:30`);
 
       return {
         ...stop,
         stationName: stationNameClean,
         stationCode: stationCodeClean,
         sequence: stop.sequence || index + 1,
-        stationId: stationCodeClean, // Fallback identity
+        stationId: stop.stationId || stationCodeClean,
         arrivalTime: arrivalDate,
         departureTime: departureDate
       };
@@ -134,6 +159,11 @@ const validateAndCleanTrainData = (data: any): any => {
       }
     }
     uniqueStops[i].day = currentDay;
+    
+    // SYNC DATES: Ensure ISO dates match the potentially recalculated day
+    // Use explicit +05:30 offset for IST wall clock consistency
+    uniqueStops[i].arrivalTime = new Date(`2026-01-0${currentDay}T${uniqueStops[i].arrival || '00:00'}:00+05:30`);
+    uniqueStops[i].departureTime = new Date(`2026-01-0${currentDay}T${uniqueStops[i].departure || '00:00'}:00+05:30`);
   }
 
   return {
@@ -158,8 +188,9 @@ router.post('/', async (req: Request, res: Response) => {
     const cleanedData = validateAndCleanTrainData(req.body);
 
     // Upsert based on trainNumber instead of id
+    // Upsert based on id
     const train = await Train.findOneAndUpdate(
-      { trainNumber: cleanedData.trainNumber },
+      { id: cleanedData.id },
       cleanedData,
       { new: true, upsert: true, runValidators: true }
     );

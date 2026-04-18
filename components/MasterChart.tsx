@@ -2,7 +2,7 @@
 import React, { useEffect, useRef, useState, useMemo } from 'react';
 // Fix: Import d3 as a namespace to resolve "no exported member" errors during build
 import * as d3 from 'd3';
-import { TrainPath, Station, ChartConfig } from '../types';
+import { TrainPath, Station, ChartConfig, parseConfigDate } from '../types';
 import { DIVISIONS, GET_JUNCTION_HUBS } from '../constants';
 
 interface MasterChartProps {
@@ -59,8 +59,10 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
 
     const { width, height } = dimensions;
     const margin = { top: 60, right: 120, bottom: 40, left: 140 };
-    const innerWidth = width - margin.left - margin.right;
-    const innerHeight = height - margin.top - margin.bottom;
+    const innerWidth = Math.max(0, width - margin.left - margin.right);
+    const innerHeight = Math.max(0, height - margin.top - margin.bottom);
+
+    if (innerWidth <= 0 || innerHeight <= 0) return;
 
     const svg = d3.select(svgRef.current);
     svg.selectAll("*").remove();
@@ -68,31 +70,13 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
     const g = svg.append("g")
       .attr("transform", `translate(${margin.left},${margin.top})`);
 
-    // STEP 1 & 3: ABSOLUTE & DYNAMIC TIME RANGE
-    const allAbsPoints: number[] = [];
-    trains.forEach(t => {
-      const stopsToUse = t.stops || t.points || [];
-      stopsToUse.forEach(p => {
-        const { h: hArr, m: mArr } = safeTime(p.arrivalTime);
-        const dayOffsetArr = (p.day || 1) - 1;
-        const absArr = dayOffsetArr * 1440 + (hArr * 60 + mArr);
-        
-        const { h: hDep, m: mDep } = safeTime(p.departureTime);
-        const dayOffsetDep = (p.day || 1) - 1;
-        const absDep = dayOffsetDep * 1440 + (hDep * 60 + mDep);
-        
-        allAbsPoints.push(absArr, absDep);
-      });
-    });
+    // STEP 1: CONSTRUCT STABLE TIME RANGE FROM CONFIG
+    const chartStart = parseConfigDate(config.date);
+    chartStart.setHours(config.startTime, 0, 0, 0);
+    const chartEnd = new Date(chartStart.getTime() + config.duration * 3600000);
 
-    const minAbs = allAbsPoints.length > 0 ? d3.min(allAbsPoints)! : 0;
-    const maxAbs = allAbsPoints.length > 0 ? d3.max(allAbsPoints)! : 1440;
-    const bufferMinutes = 60; // 1 hour buffer at end
-    const timeDomain = [minAbs, Math.max(minAbs + 60, maxAbs + bufferMinutes)];
-
-    // STEP 2 & 4: NORMALIZE & CLAMP X
-    const xScale = d3.scaleLinear()
-      .domain(timeDomain)
+    const xScale = d3.scaleTime()
+      .domain([chartStart, chartEnd])
       .rangeRound([0, innerWidth])
       .clamp(true);
 
@@ -100,17 +84,13 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
     const minKm = d3.min(sortedByKm, s => s.km) || 0;
     const maxKm = d3.max(sortedByKm, s => s.km) || 100;
     
-    // STEP 4 & 6: CLAMP & FIX Y
     const yScale = d3.scaleLinear()
       .domain([minKm, maxKm])
       .rangeRound([0, innerHeight])
       .clamp(true);
 
     // Dynamic Time Grid (Every 60 mins/1 hour)
-    const gridTicks = [];
-    for (let t = Math.floor(minAbs / 60) * 60; t <= timeDomain[1]; t += 60) {
-      gridTicks.push(t);
-    }
+    const gridTicks = xScale.ticks(d3.timeHour.every(1));
 
     g.selectAll(".time-line")
       .data(gridTicks)
@@ -149,7 +129,7 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
       }
     });
 
-    // Time Labels (Day X HH:MM format)
+    // Time Labels (Day X HH:MM format relative to chart start)
     g.selectAll(".hour-label")
       .data(gridTicks)
       .enter()
@@ -158,15 +138,21 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
       .attr("text-anchor", "middle")
       .attr("class", "fill-slate-900 font-black text-[10px]")
       .text(d => {
-        const dayNum = Math.floor(d / 1440) + 1;
-        const hh = Math.floor((d % 1440) / 60);
-        return `D${dayNum} ${hh.toString().padStart(2, '0')}:00`;
+        const hh = d.getHours();
+        const mm = d.getMinutes();
+        const hStr = hh.toString().padStart(2, '0');
+        const mStr = mm.toString().padStart(2, '0');
+        
+        // Calculate day relative to chart start
+        const diffMs = d.getTime() - chartStart.getTime();
+        const dayOffset = Math.floor(diffMs / 86400000);
+        return dayOffset > 0 ? `D${dayOffset + 1} ${hStr}:${mStr}` : `${hStr}:${mStr}`;
       });
 
     const pathsLayer = g.append("g").attr("clip-path", "url(#chart-clip)");
     const markersLayer = g.append("g").attr("clip-path", "url(#chart-clip)");
 
-    // Define Clip Path (Step 1 & 4)
+    // Define Clip Path
     svg.append("defs").append("clipPath")
       .attr("id", "chart-clip")
       .append("rect")
@@ -174,23 +160,39 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
       .attr("height", innerHeight);
 
     const processedTrains = trains.map(train => {
-      const renderPoints: Array<{x: number, y: number}> = [];
-      const stopsToUse = train.stops || train.points || [];
+      const renderPoints: Array<{x: number, y: number, time: Date, sequence?: number}> = [];
+      const stopsToUse = train.stops || (train as any).points || [];
+      
       stopsToUse.forEach(p => {
         const station = stations.find(s => s.code === (findStationGlobally(p.stationId)?.code || p.stationId.split('_')[0]));
         if (station) {
-          const dayOffset = (p.day || 1) - 1;
-          const { h: hA, m: mA } = safeTime(p.arrivalTime);
-          const { h: hD, m: mD } = safeTime(p.departureTime);
-          const absArr = dayOffset * 1440 + (hA * 60 + mA);
-          const absDep = dayOffset * 1440 + (hD * 60 + mD);
-          renderPoints.push({ x: xScale(absArr), y: yScale(station.km) });
-          renderPoints.push({ x: xScale(absDep), y: yScale(station.km) });
+          const pArr = p.arrivalTime instanceof Date ? p.arrivalTime : new Date(p.arrivalTime);
+          const pDep = p.departureTime instanceof Date ? p.departureTime : new Date(p.departureTime);
+          
+          if (!isNaN(pArr.getTime())) {
+            renderPoints.push({ x: xScale(pArr), y: yScale(station.km), time: pArr, sequence: p.sequence });
+          }
+          if (!isNaN(pDep.getTime())) {
+            renderPoints.push({ x: xScale(pDep), y: yScale(station.km), time: pDep, sequence: p.sequence });
+          }
         }
       });
-      // CRITICAL: Prevent diagonal crossing by sorting (Step 5)
-      renderPoints.sort((a, b) => a.x - b.x);
+      // Sort by sequence first, then time, to ensure path follows actual route stops
+      // (Handles cases where multiple stops have same arrival but different sequence)
+      renderPoints.sort((a, b) => {
+        const sA = (a as any).sequence || 0;
+        const sB = (b as any).sequence || 0;
+        if (sA !== sB) return sA - sB;
+        return a.time.getTime() - b.time.getTime();
+      });
       return { ...train, renderPoints };
+    }).sort((a, b) => {
+      // SVG DRAWS LAST ELEMENTS ON TOP
+      // We want high priority (low numbers like P1) on TOP.
+      // So high priority should be LATER in the array.
+      const pA = parseInt((a.priority || 'P9').replace(/\D/g, ''), 10) || 9;
+      const pB = parseInt((b.priority || 'P9').replace(/\D/g, ''), 10) || 9;
+      return pB - pA; // Descending: 9, 8, 7... 1 (P1 is last/top)
     });
 
     // Conflict detection (Overtakes and Crossings)
@@ -199,7 +201,7 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
       if (Math.abs(det) < 0.01) return null;
       const t = ((p3.x - p1.x) * (p4.y - p3.y) - (p3.y - p1.y) * (p4.x - p3.x)) / det;
       const u = ((p3.x - p1.x) * (p2.y - p1.y) - (p3.y - p1.y) * (p2.x - p1.x)) / det;
-      if (t > 0 && t < 1 && u > 0 && u < 1) {
+      if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
         return { x: p1.x + t * (p2.x - p1.x), y: p1.y + t * (p2.y - p1.y) };
       }
       return null;
@@ -209,16 +211,17 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
       const allPoints = train.renderPoints.filter(p => !isNaN(p.x));
       if (allPoints.length < 2) return;
 
-      // STEP 2: BREAK LINE SEGMENTS (Avoid Connecting Across Boundaries)
+      // BREAK LINE SEGMENTS (Avoid Connecting Across Boundaries or backwards jumps)
       const segments: any[][] = [];
       let currentSeg: any[] = [];
 
       allPoints.forEach((p, idx) => {
         if (idx > 0) {
           const prev = allPoints[idx - 1];
-          // Detect Break: Backward time jump or very large gap (Step 5)
-          const dx = p.x - prev.x;
-          if (dx < 0 || dx > innerWidth * 0.7) {
+          // Detect Break: Large time gap or backward jump (though sorted)
+          const dt = p.time.getTime() - prev.time.getTime();
+          // Increase threshold to 24-48 hours to allow multi-day travel within one section
+          if (dt < 0 || dt > 48 * 3600000) { 
             if (currentSeg.length >= 2) segments.push(currentSeg);
             currentSeg = [];
           }
@@ -228,19 +231,20 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
       if (currentSeg.length >= 2) segments.push(currentSeg);
 
       segments.forEach(points => {
-        // STEP 3: DRAW ONLY VISIBLE SEGMENTS
-        const isVisible = points.some(p => p.x >= -10 && p.x <= innerWidth + 10);
+        // DRAW ONLY VISIBLE SEGMENTS
+        const isVisible = points.some(p => p.x >= 0 && p.x <= innerWidth);
         if (!isVisible) return;
 
         const isFreight = train.type === 'FREIGHT';
         const priorityNum = parseInt(train.priority.replace('P', '')) || 9;
         const strokeWidth = priorityNum <= 4 ? 4.5 : (priorityNum <= 8 ? 2.5 : 1.5);
-        const lineGen = d3.line<any>().x(d => d.x).y(d => d.y).curve(d3.curveMonotoneX);
+        // Use curveLinear for master charts as service speed between stations is conceptually linear
+        const lineGen = d3.line<any>().x(d => d.x).y(d => d.y).curve(d3.curveLinear);
         
         pathsLayer.append("path")
           .datum(points)
           .attr("d", lineGen)
-          .attr("stroke", train.color)
+          .attr("stroke", train.color || "#475569")
           .attr("stroke-width", strokeWidth)
           .attr("fill", "none")
           .attr("stroke-linecap", "round")
@@ -257,7 +261,7 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
           if (Math.abs(p1.y - p2.y) < 0.1 && Math.abs(p1.x - p2.x) > 1) {
             pathsLayer.append("line")
               .attr("x1", p1.x).attr("y1", p1.y).attr("x2", p2.x).attr("y2", p2.y)
-              .attr("stroke", train.color).attr("stroke-width", strokeWidth + 2)
+              .attr("stroke", train.color || "#475569").attr("stroke-width", strokeWidth + 2)
               .attr("stroke-linecap", "round").attr("opacity", 0.9);
           }
         }
@@ -272,10 +276,11 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
 
       const drawLabelWithHalo = (p: any, anchor: string, isEnd: boolean) => {
         const offset = isEnd ? 18 : -12;
-        const altOffset = (parseInt(trainNumber) % 2 === 0) ? offset : (offset * -1.5);
+        const trainNumInt = parseInt(trainNumber.replace(/\D/g, '')) || 0;
+        const altOffset = (trainNumInt % 2 === 0) ? offset : (offset * -1.5);
         const labelGroup = pathsLayer.append("g").attr("transform", `translate(${p.x}, ${p.y + altOffset})`);
-        labelGroup.append("text").attr("text-anchor", anchor).attr("class", "font-black text-[10px]").attr("stroke", "white").attr("stroke-width", 3).text(fullLabel);
-        labelGroup.append("text").attr("text-anchor", anchor).attr("class", "font-black text-[10px]").attr("fill", train.color).text(fullLabel);
+        labelGroup.append("text").attr("text-anchor", anchor).attr("class", "font-black text-[10px]").attr("stroke", "white").attr("stroke-width", 3).attr("opacity", 0.8).text(fullLabel);
+        labelGroup.append("text").attr("text-anchor", anchor).attr("class", "font-black text-[10px]").attr("fill", train.color || "#000").text(fullLabel);
       };
 
       if (visiblePoints.length > 0) {
@@ -329,8 +334,24 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
   }, [trains, stations, config, onTrainClick, dimensions, junctionCodes]);
 
   return (
-    <div ref={containerRef} className="w-full h-full bg-white rounded-2xl shadow-inner border border-slate-300 relative overflow-hidden p-8">
+    <div ref={containerRef} className="w-full h-full bg-white rounded-2xl shadow-inner border border-slate-300 relative overflow-hidden">
       <svg ref={svgRef} width="100%" height="100%" className="overflow-visible" />
+      
+      {(!stations || stations.length === 0) && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-50/80 backdrop-blur-sm z-50 p-12 text-center">
+          <div className="w-16 h-16 bg-indigo-100 flex items-center justify-center rounded-2xl mb-6 shadow-sm">
+            <svg className="w-8 h-8 text-indigo-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7" /></svg>
+          </div>
+          <h3 className="text-lg font-black text-slate-900 uppercase tracking-widest mb-2">No Active Chart Board</h3>
+          <p className="text-slate-500 text-xs font-bold leading-relaxed max-w-sm mb-6 uppercase">Please select a railway division or segment from the dropdown menu above to begin monitoring services on the Marey Chart.</p>
+          <div className="flex gap-4">
+             <div className="px-5 py-2 bg-white border border-slate-200 rounded-xl text-[10px] font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-indigo-500 animate-pulse"></span>
+                Select Board above to View
+             </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

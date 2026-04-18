@@ -12,7 +12,6 @@
   "include": [
     "server.ts",
     "server/**/*",
-    "services/**/*",
     "types.ts",
     "constants.ts"
   ],

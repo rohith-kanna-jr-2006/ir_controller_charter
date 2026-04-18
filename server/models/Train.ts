@@ -44,7 +44,7 @@ const StopSchema = new Schema<IStop>(
 const TrainSchema = new Schema<ITrain>(
   {
     id: { type: String, required: true, unique: true },
-    trainNumber: { type: String, required: true, unique: true },
+    trainNumber: { type: String, required: true },
     trainName: { type: String, required: true },
     type: { type: String, required: true },
     priority: { type: String, required: true },

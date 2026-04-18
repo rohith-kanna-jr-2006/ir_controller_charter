@@ -10,6 +10,9 @@ export default defineConfig(({ mode }) => {
         host: '0.0.0.0',
       },
       plugins: [react()],
+      optimizeDeps: {
+        include: ["pdfjs-dist/build/pdf", "pdfjs-dist/build/pdf.worker"]
+      },
       // no client-side env vars required at the moment
       define: {},
       resolve: {

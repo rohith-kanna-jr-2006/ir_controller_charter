@@ -4,7 +4,7 @@ import MasterChart from './components/MasterChart';
 import ControlBar from './components/ControlBar';
 import AddTrainModal from './components/AddTrainModal';
 import { ZONES, DIVISIONS, GET_JUNCTION_HUBS } from './constants';
-import { ChartConfig, TrainPath, Station, TrainType } from './types';
+import { ChartConfig, TrainPath, Station, TrainType, parseConfigDate } from './types';
 import { trainService } from './services/trainService';
 
 type ViewMode = 'HOME' | 'CHART' | 'TRAINS';
@@ -15,7 +15,13 @@ const App: React.FC = () => {
     zone: 'SR',
     division: 'THIRUVANANTHAPURAM',
     board: 'Thiruvananthapuram (TVC) - Kanyakumari (CAPE)',
-    date: new Date().toISOString().split('T')[0],
+    date: (() => {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = (now.getMonth() + 1).toString().padStart(2, '0');
+      const d = now.getDate().toString().padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    })(),
     shift: 'ALL_DAY',
     startTime: 0,
     duration: 24
@@ -76,89 +82,102 @@ const App: React.FC = () => {
     return undefined;
   };
 
-  const getShiftedTrain = (t: TrainPath, targetDateStr: string): TrainPath => {
+  const getShiftedTrain = (t: TrainPath, originDay: Date): TrainPath => {
     if (!t.stops || t.stops.length === 0) return t;
-    const [y, m, d] = targetDateStr.split('-').map(Number);
-    const targetBase = new Date(y, m - 1, d, 0, 0, 0).getTime();
-    const firstArr = t.stops[0].arrivalTime;
-    const sourceBase = new Date(firstArr.getFullYear(), firstArr.getMonth(), firstArr.getDate(), 0, 0, 0).getTime();
+    
+    const firstStopArr = t.stops[0].arrivalTime instanceof Date ? t.stops[0].arrivalTime : new Date(t.stops[0].arrivalTime);
+    const sourceBase = new Date(firstStopArr.getFullYear(), firstStopArr.getMonth(), firstStopArr.getDate(), 0, 0, 0).getTime();
+    const targetBase = new Date(originDay.getFullYear(), originDay.getMonth(), originDay.getDate(), 0, 0, 0).getTime();
     const shiftMs = targetBase - sourceBase;
+
+    const instanceId = `${t.id}_${originDay.toISOString().split('T')[0]}`;
+
     return {
       ...t,
-      stops: t.stops.map(p => ({
-        ...p,
-        arrivalTime: new Date(p.arrivalTime.getTime() + shiftMs),
-        departureTime: new Date(p.departureTime.getTime() + shiftMs)
-      }))
+      id: instanceId, // Unique ID for each daily instance
+      stops: t.stops.map(p => {
+        const pArr = p.arrivalTime instanceof Date ? p.arrivalTime : new Date(p.arrivalTime);
+        const pDep = p.departureTime instanceof Date ? p.departureTime : new Date(p.departureTime);
+        return {
+          ...p,
+          arrivalTime: new Date(pArr.getTime() + shiftMs),
+          departureTime: new Date(pDep.getTime() + shiftMs)
+        };
+      })
     };
   };
 
   const filteredTrainsForChart = useMemo(() => {
     try {
-      const [y, m, d] = config.date.split('-').map(Number);
-      const startOfChartDay = new Date(y, m - 1, d, config.startTime, 0, 0);
-      const endOfChartDay = new Date(startOfChartDay.getTime() + config.duration * 3600000);
-      const chartDayIndex = startOfChartDay.getDay();
+      const chartStart = parseConfigDate(config.date);
+      chartStart.setHours(config.startTime, 0, 0, 0);
+      const chartEnd = new Date(chartStart.getTime() + config.duration * 3600000);
+      const winStart = chartStart.getTime();
+      const winEnd = chartEnd.getTime();
 
-      return trains
-        .map(t => getShiftedTrain(t, config.date))
-        .filter(t => {
-          const serviceDays = t.daysOfService || [0, 1, 2, 3, 4, 5, 6];
-          const runsOnDay = serviceDays.includes(chartDayIndex);
-          if (!runsOnDay) return false;
-          const stops = t.stops || (t as any).points || [];
-          const inWindow = stops.some(p => {
-            const arr = p.arrivalTime.getTime();
-            const dep = p.departureTime.getTime();
-            if (isNaN(arr) || isNaN(dep)) return false;
-            const winStart = startOfChartDay.getTime();
-            const winEnd = endOfChartDay.getTime();
-            return (arr >= winStart && arr <= winEnd) || (dep >= winStart && dep <= winEnd);
-          });
-          const inSection = stops.some(p => {
-            const pStn = findStationGlobally(p.stationId);
-            return pStn && displayStations.some(s => s.code === pStn.code);
-          });
-          return inWindow && inSection;
-        })
-        .sort((a, b) => {
-          const pA = a.priority || 'P9';
-          const pB = b.priority || 'P9';
-          if (pA !== pB) return pA.localeCompare(pB);
-          
-          const nA = a.trainNumber || '';
-          const nB = b.trainNumber || '';
-          return nA.localeCompare(nB, undefined, { numeric: true, sensitivity: 'base' });
-        });
-    } catch (e) { return []; }
-  }, [trains, config.date, config.startTime, config.duration, displayStations]);
+      const instances: TrainPath[] = [];
+
+      trains.forEach(baseTrain => {
+        const serviceDays = baseTrain.daysOfService || [0, 1, 2, 3, 4, 5, 6];
+        
+        // Multi-day instance check: look back up to 4 days
+        for (let offset = -4; offset <= 0; offset++) {
+          const originDay = new Date(chartStart);
+          originDay.setDate(originDay.getDate() + offset);
+          originDay.setHours(0, 0, 0, 0);
+
+          if (serviceDays.includes(originDay.getDay())) {
+            const instance = getShiftedTrain(baseTrain, originDay);
+            const stops = instance.stops || [];
+
+            // 1. Must pass through the chart's time window
+            const inWindow = stops.some(p => {
+              const arr = p.arrivalTime.getTime();
+              const dep = p.departureTime.getTime();
+              return (arr >= winStart && arr <= winEnd) || (dep >= winStart && dep <= winEnd) || (arr < winStart && dep > winEnd);
+            });
+
+            // 2. Must pass through at least one station on the current board
+            const inSection = stops.some(p => {
+              const pStn = findStationGlobally(p.stationId);
+              return pStn && displayStations.some(s => s.code === pStn.code);
+            });
+
+            if (inWindow && inSection) {
+              instances.push(instance);
+            }
+          }
+        }
+      });
+
+      return instances.sort((a, b) => {
+        const pA_num = parseInt((a.priority || 'P9').replace(/\D/g, ''), 10) || 9;
+        const pB_num = parseInt((b.priority || 'P9').replace(/\D/g, ''), 10) || 9;
+        
+        if (pA_num !== pB_num) return pA_num - pB_num;
+        return (a.trainNumber || '').localeCompare(b.trainNumber || '', undefined, { numeric: true, sensitivity: 'base' });
+      });
+    } catch (e) { 
+      console.error("Filter Error:", e);
+      return []; 
+    }
+  }, [trains, config, displayStations]);
 
   const allTrainsFiltered = useMemo(() => {
     // limit registry to selected division stations as well as search string
-    const divisionCodes = new Set(activeDivision.stations.map(s => s.code));
     return trains.filter(t => {
-      const trNum = t.trainNumber || (t as any).number || '';
-      const trName = t.trainName || (t as any).name || '';
-      const matchesSearch =
-        trNum.includes(searchQuery) ||
-        trName.toLowerCase().includes(searchQuery.toLowerCase());
-      if (!matchesSearch) return false;
-      // if no division selected (shouldn't happen) allow all
-      if (divisionCodes.size === 0) return true;
-      // check if train passes through that division
-      const stops = t.stops || (t as any).points || [];
-      const passes = stops.some(p => {
-        const st = findStationGlobally(p.stationId);
-        return st && divisionCodes.has(st.code);
-      });
-      return passes;
+      const trNum = (t.trainNumber || (t as any).number || '').toString();
+      const trName = (t.trainName || (t as any).name || '').toString();
+      return trNum.includes(searchQuery) ||
+             trName.toLowerCase().includes(searchQuery.toLowerCase());
     }).sort((a, b) => {
-      const pA = a.priority || 'P9';
-      const pB = b.priority || 'P9';
-      if (pA !== pB) return pA.localeCompare(pB);
+      const pA_num = parseInt((a.priority || 'P9').replace(/\D/g, ''), 10) || 9;
+      const pB_num = parseInt((b.priority || 'P9').replace(/\D/g, ''), 10) || 9;
       
-      const nA = a.trainNumber || '';
-      const nB = b.trainNumber || '';
+      if (pA_num !== pB_num) return pA_num - pB_num;
+      
+      const nA = (a.trainNumber || '').toString();
+      const nB = (b.trainNumber || '').toString();
       return nA.localeCompare(nB, undefined, { numeric: true, sensitivity: 'base' });
     });
   }, [trains, searchQuery, activeDivision]);
@@ -166,7 +185,26 @@ const App: React.FC = () => {
   const handleSelectTrain = (train: TrainPath) => setSelectedTrain(train);
   const handleEditTrain = (train: TrainPath, e?: React.MouseEvent) => {
     e?.stopPropagation();
-    setEditingTrain(train);
+    // Resolve base train if it's an instance (id contains underscore)
+    const baseId = train.id.includes('_') ? train.id.split('_')[0] : train.id;
+    const baseTrain = trains.find(t => t.id === baseId) || train;
+    
+    setEditingTrain(baseTrain);
+    setModalStartTab('MANUAL');
+    setIsAddModalOpen(true);
+    setSelectedTrain(null);
+  };
+
+  const handleDuplicateTrain = (train: TrainPath, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const copy = { 
+      ...train, 
+      id: `T-${train.trainNumber}-COPY-${Date.now()}`,
+      trainName: `${train.trainName} (Copy)`,
+      stops: train.stops.map(p => ({ ...p }))
+    };
+    setEditingTrain(copy);
+    setModalStartTab('MANUAL');
     setIsAddModalOpen(true);
     setSelectedTrain(null);
   };
@@ -556,8 +594,9 @@ const App: React.FC = () => {
 
   const handleUpdateTrain = async (updatedTrain: TrainPath) => {
     console.log("UPDATING SERVICE:", updatedTrain);
-    console.log("STEP 6: LOGGING OUTGOING API UPDATE", updatedTrain); // Added log
+    
     // Optimistic update
+    const backup = [...trains];
     setTrains(prev => prev.map(t => t.id === updatedTrain.id ? updatedTrain : t));
     setIsAddModalOpen(false);
     setEditingTrain(null);
@@ -567,6 +606,8 @@ const App: React.FC = () => {
       console.log(`✓ Train "${updatedTrain.trainName}" updated successfully`);
     } catch (error) {
       console.error("Failed to update train, rolling back", error);
+      setTrains(backup);
+      alert("Failed to save changes to the database. Please check your connection to the server. Your work has been rolled back to prevent data mismatch.");
     }
   };
 
@@ -760,9 +801,13 @@ const App: React.FC = () => {
                     </div>
                   </div>
                 </div>
-                <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                  <button onClick={(e) => { e.stopPropagation(); handleEditTrain(t); }} className="p-2 bg-indigo-50 text-indigo-600 rounded-xl hover:bg-indigo-100"><svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg></button>
-                  <button onClick={(e) => { e.stopPropagation(); handleDeleteTrain(t.id); }} className="p-2 bg-rose-50 text-rose-600 rounded-xl hover:bg-rose-100"><svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg></button>
+                <div className="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <button onClick={(e) => { e.stopPropagation(); handleEditTrain(t, e); }} className="px-3 py-1.5 bg-indigo-50 text-indigo-600 rounded-xl hover:bg-indigo-600 hover:text-white flex items-center gap-1.5 text-[10px] font-black uppercase tracking-tighter transition-all">
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
+                    Modify
+                  </button>
+                  <button onClick={(e) => { e.stopPropagation(); handleDuplicateTrain(t, e); }} className="p-2 bg-amber-50 text-amber-600 rounded-xl hover:bg-amber-100 transition-all shadow-sm"><svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2" /></svg></button>
+                  <button onClick={(e) => { e.stopPropagation(); handleDeleteTrain(t.id, e); }} className="p-2 bg-rose-50 text-rose-600 rounded-xl hover:bg-rose-100 transition-all shadow-sm"><svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg></button>
                 </div>
               </div>
               <p className="text-sm font-bold text-slate-700 uppercase mb-6 flex-grow pl-8">{t.trainName}</p>
@@ -859,6 +904,7 @@ const App: React.FC = () => {
                 {activeSidebarTab === 'TRAINS' ? (
                   <div className="flex-grow flex flex-col min-h-0 overflow-hidden">
                     <div className="flex-grow overflow-y-auto space-y-2 pr-1 custom-scrollbar">
+                      {/* Show active on chart first */}
                       {filteredTrainsForChart.map((t, idx) => {
                         const showHeader = idx === 0 || filteredTrainsForChart[idx - 1].priority !== t.priority;
                         return (
@@ -883,17 +929,25 @@ const App: React.FC = () => {
                                   )}
                                 </button>
                                 <div className={`truncate flex-grow ${hiddenTrains.has(t.id) ? 'opacity-40' : ''}`}>
-                                  <span className="font-black text-[13px] tracking-tighter" style={{ color: t.color }}>{t.number}</span>
-                                  <p className="text-[10px] font-bold text-slate-700 truncate uppercase">{t.name}</p>
+                                  <span className="font-black text-[13px] tracking-tighter" style={{ color: t.color }}>{t.trainNumber}</span>
+                                  <p className="text-[10px] font-bold text-slate-700 truncate uppercase">{t.trainName}</p>
                                 </div>
                               </div>
-                              <button onClick={(e) => toggleTrainVisibility(t.id, e)} className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded-lg transition-colors ml-2" title={hiddenTrains.has(t.id) ? "Show Train on Chart" : "Hide Train from Chart"}>
-                                {hiddenTrains.has(t.id) ? (
-                                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l18 18" /></svg>
-                                ) : (
-                                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
-                                )}
-                              </button>
+                              <div className="flex gap-1">
+                                <button onClick={(e) => handleEditTrain(t, e)} className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded-lg transition-colors border border-transparent hover:border-indigo-100" title="Modify Service">
+                                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
+                                </button>
+                                <button onClick={(e) => handleDuplicateTrain(t, e)} className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-slate-100 rounded-lg transition-colors border border-transparent hover:border-amber-100" title="Duplicate Service">
+                                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2" /></svg>
+                                </button>
+                                <button onClick={(e) => toggleTrainVisibility(t.id, e)} className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded-lg transition-colors" title={hiddenTrains.has(t.id) ? "Show Train" : "Hide Train"}>
+                                  {hiddenTrains.has(t.id) ? (
+                                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l18 18" /></svg>
+                                  ) : (
+                                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
+                                  )}
+                                </button>
+                              </div>
                             </div>
                           </React.Fragment>
                         );
@@ -955,10 +1009,10 @@ const App: React.FC = () => {
             <div className="flex justify-between items-start mb-6">
               <div className="flex items-center gap-6">
                 <div className="p-5 bg-slate-900 rounded-2xl text-white shadow-2xl">
-                  <h3 className="text-5xl font-black tracking-tighter">{selectedTrain.trainNumber || (selectedTrain as any).number}</h3>
+                  <h3 className="text-5xl font-black tracking-tighter">{selectedTrain.trainNumber}</h3>
                 </div>
                 <div>
-                  <h3 className="text-3xl font-black text-slate-900 truncate max-w-md">{selectedTrain.trainName || (selectedTrain as any).name || 'Unknown'}</h3>
+                  <h3 className="text-3xl font-black text-slate-900 truncate max-w-md">{selectedTrain.trainName}</h3>
                   <div className="flex gap-2 mt-2 flex-wrap">
                     <span className="px-3 py-1 bg-slate-100 rounded-full text-[10px] font-black uppercase text-slate-500">Service: {selectedTrain.type}</span>
                     <span className="px-3 py-1 bg-amber-100 rounded-full text-[10px] font-black uppercase text-amber-700">Priority: {selectedTrain.priority || 'P9'}</span>
