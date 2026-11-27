@@ -574,10 +574,13 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
         const [dh, dm] = departureTime.split(':').map(Number);
 
         const dayOffset = (p.day && p.day > 0) ? p.day - 1 : 0;
-        const arrivalDate = new Date(`2026-01-01T${ah.toString().padStart(2, '0')}:${am.toString().padStart(2, '0')}:00+05:30`);
-        arrivalDate.setDate(arrivalDate.getDate() + dayOffset);
-        const departureDate = new Date(`2026-01-01T${dh.toString().padStart(2, '0')}:${dm.toString().padStart(2, '0')}:00+05:30`);
-        departureDate.setDate(departureDate.getDate() + dayOffset);
+        const baseDate = new Date(y, m - 1, d, 0, 0, 0);
+        baseDate.setDate(baseDate.getDate() + dayOffset);
+        
+        const arrivalDate = new Date(baseDate);
+        arrivalDate.setHours(ah, am, 0, 0);
+        const departureDate = new Date(baseDate);
+        departureDate.setHours(dh, dm, 0, 0);
 
         const mappedPoint = {
           stationId: finalStationId,

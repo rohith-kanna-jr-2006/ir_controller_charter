@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState, useMemo } from 'react';
 import * as d3 from 'd3';
 import { TrainPath, Station, ChartConfig, parseConfigDate } from '../types';
 import { DIVISIONS, GET_JUNCTION_HUBS } from '../constants';
+import { normalizeTime as normalizeTimeUtil } from '../src/utils/chartMath';
 
 interface MasterChartProps {
   trains: TrainPath[];
@@ -74,6 +75,14 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
     const chartStart = parseConfigDate(config.date);
     chartStart.setHours(config.startTime, 0, 0, 0);
     const chartEnd = new Date(chartStart.getTime() + config.duration * 3600000);
+    const CHART_DAY_MS = 24 * 3600000;
+
+    // Normalize a time to fall within the chart's day window.
+    // Stops with day > 1 have times shifted forward by whole days;
+    // subtract (dayOffset * 24h) so they map correctly onto the single-day X-axis.
+    const normalizeTime = (d: Date): Date => {
+      return normalizeTimeUtil(d, chartStart, CHART_DAY_MS);
+    };
 
     const xScale = d3.scaleTime()
       .domain([chartStart, chartEnd])
@@ -159,7 +168,16 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
       .attr("width", innerWidth)
       .attr("height", innerHeight);
 
-    const processedTrains = trains.map(train => {
+    // Deduplicate trains by trainNumber to prevent drawing the same train twice
+    const seenTrainNumbers = new Set<string>();
+    const uniqueTrains = trains.filter(train => {
+      const key = train.trainNumber;
+      if (!key || seenTrainNumbers.has(key)) return false;
+      seenTrainNumbers.add(key);
+      return true;
+    });
+
+    const processedTrains = uniqueTrains.map(train => {
       const renderPoints: Array<{x: number, y: number, time: Date, sequence?: number}> = [];
       const stopsToUse = train.stops || (train as any).points || [];
       
@@ -168,24 +186,35 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
         if (station) {
           const pArr = p.arrivalTime instanceof Date ? p.arrivalTime : new Date(p.arrivalTime);
           const pDep = p.departureTime instanceof Date ? p.departureTime : new Date(p.departureTime);
-          
-          if (!isNaN(pArr.getTime())) {
-            renderPoints.push({ x: xScale(pArr), y: yScale(station.km), time: pArr, sequence: p.sequence });
+          const nArr = normalizeTime(pArr);
+          const nDep = normalizeTime(pDep);
+
+          if (!isNaN(nArr.getTime())) {
+            renderPoints.push({ x: xScale(nArr), y: yScale(station.km), time: nArr, sequence: p.sequence });
           }
-          if (!isNaN(pDep.getTime())) {
-            renderPoints.push({ x: xScale(pDep), y: yScale(station.km), time: pDep, sequence: p.sequence });
+          if (!isNaN(nDep.getTime())) {
+            renderPoints.push({ x: xScale(nDep), y: yScale(station.km), time: nDep, sequence: p.sequence });
           }
         }
       });
-      // Sort by sequence first, then time, to ensure path follows actual route stops
-      // (Handles cases where multiple stops have same arrival but different sequence)
-      renderPoints.sort((a, b) => {
+      // Remove duplicate points (same station & time) to avoid redundant nodes
+      const uniquePoints = [];
+      const seen = new Set<string>();
+      renderPoints.forEach(p => {
+        const key = `${p.time.getTime()}_${p.x}_${p.y}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          uniquePoints.push(p);
+        }
+      });
+      // Sort by sequence first, then time
+      uniquePoints.sort((a, b) => {
         const sA = (a as any).sequence || 0;
         const sB = (b as any).sequence || 0;
         if (sA !== sB) return sA - sB;
         return a.time.getTime() - b.time.getTime();
       });
-      return { ...train, renderPoints };
+      return { ...train, renderPoints: uniquePoints };
     }).sort((a, b) => {
       // SVG DRAWS LAST ELEMENTS ON TOP
       // We want high priority (low numbers like P1) on TOP.
@@ -240,7 +269,7 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
         const strokeWidth = priorityNum <= 4 ? 4.5 : (priorityNum <= 8 ? 2.5 : 1.5);
         // Use curveLinear for master charts as service speed between stations is conceptually linear
         const lineGen = d3.line<any>().x(d => d.x).y(d => d.y).curve(d3.curveLinear);
-        
+
         pathsLayer.append("path")
           .datum(points)
           .attr("d", lineGen)
@@ -332,7 +361,6 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
     }
 
   }, [trains, stations, config, onTrainClick, dimensions, junctionCodes]);
-
   return (
     <div ref={containerRef} className="w-full h-full bg-white rounded-2xl shadow-inner border border-slate-300 relative overflow-hidden">
       <svg ref={svgRef} width="100%" height="100%" className="overflow-visible" />

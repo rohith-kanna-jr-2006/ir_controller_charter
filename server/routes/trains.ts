@@ -15,21 +15,23 @@ router.get('/', async (req: Request, res: Response) => {
     if (type) query.type = type;
     if (trainNumber) query.trainNumber = { $regex: trainNumber, $options: 'i' };
 
-    let trains = await Train.find(query); // Fetch without Mongoose sort for priority
-
-    // Apply custom sorting for priority and then trainNumber
-    trains = trains.sort((a, b) => {
-      const pA_num = parseInt((a.priority || 'P9').replace(/\D/g, ''), 10) || 9;
-      const pB_num = parseInt((b.priority || 'P9').replace(/\D/g, ''), 10) || 9;
+    // Use .lean() for faster, read-only JSON objects which reduce Mongoose overhead significantly
+    let trains = await Train.find(query).lean(); 
+    
+    // Pre-calculate numerical priority for efficient sorting to prevent event-loop blocking
+    // We sort primarily by the priority level (P1 < P2 < P5) and then by trainNumber
+    trains.sort((a: any, b: any) => {
+      const pA = parseInt((a.priority || 'P9').toString().replace(/\D/g, ''), 10) || 9;
+      const pB = parseInt((b.priority || 'P9').toString().replace(/\D/g, ''), 10) || 9;
       
-      if (pA_num !== pB_num) return pA_num - pB_num;
-      // If priorities are the same, sort by createdAt (descending)
-      if (a.createdAt && b.createdAt) {
-        if (a.createdAt < b.createdAt) return 1;
-        if (a.createdAt > b.createdAt) return -1;
-      }
-      // Fallback to trainNumber if priorities and createdAt are identical or missing
-      return (a.trainNumber || '').localeCompare(b.trainNumber || '', undefined, { numeric: true, sensitivity: 'base' });
+      if (pA !== pB) return pA - pB;
+
+      // Safe date comparison
+      const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      if (timeA !== timeB) return timeB - timeA;
+
+      return (a.trainNumber || '').localeCompare(b.trainNumber || '', undefined, { numeric: true });
     });
 
     res.json(trains);
@@ -97,13 +99,14 @@ const validateAndCleanTrainData = (data: any): any => {
       const IST_OFFSET = 19800000;
 
       // Construct dates: Use explicit +05:30 offset for Indian Standard Time
+      const formatDay = stopDay.toString().padStart(2, '0');
       const arrivalDate = (stop.arrivalTime && !isNaN(new Date(stop.arrivalTime).getTime())) 
         ? new Date(stop.arrivalTime) 
-        : new Date(`2026-01-0${stopDay}T${stop.arrival || '00:00'}:00+05:30`);
+        : new Date(`2026-01-${formatDay}T${stop.arrival || '00:00'}:00+05:30`);
 
       const departureDate = (stop.departureTime && !isNaN(new Date(stop.departureTime).getTime())) 
         ? new Date(stop.departureTime) 
-        : new Date(`2026-01-0${stopDay}T${stop.departure || '00:00'}:00+05:30`);
+        : new Date(`2026-01-${formatDay}T${stop.departure || '00:00'}:00+05:30`);
 
       return {
         ...stop,
@@ -160,10 +163,11 @@ const validateAndCleanTrainData = (data: any): any => {
     }
     uniqueStops[i].day = currentDay;
     
-    // SYNC DATES: Ensure ISO dates match the potentially recalculated day
+      // SYNC DATES: Ensure ISO dates match the potentially recalculated day
     // Use explicit +05:30 offset for IST wall clock consistency
-    uniqueStops[i].arrivalTime = new Date(`2026-01-0${currentDay}T${uniqueStops[i].arrival || '00:00'}:00+05:30`);
-    uniqueStops[i].departureTime = new Date(`2026-01-0${currentDay}T${uniqueStops[i].departure || '00:00'}:00+05:30`);
+    const formatDay = currentDay.toString().padStart(2, '0');
+    uniqueStops[i].arrivalTime = new Date(`2026-01-${formatDay}T${uniqueStops[i].arrival || '00:00'}:00+05:30`);
+    uniqueStops[i].departureTime = new Date(`2026-01-${formatDay}T${uniqueStops[i].departure || '00:00'}:00+05:30`);
   }
 
   return {
@@ -230,9 +234,8 @@ router.put('/:id', async (req: Request, res: Response) => {
 router.delete('/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const result = await Train.findOneAndDelete({ 
-      $or: [{ id: id }, { trainNumber: id }] 
-    });
+    // Match by the custom id field directly (not Mongoose _id)
+    const result = await Train.findOneAndDelete({ id });
     if (!result) {
       return res.status(404).json({ error: 'Train not found' });
     }

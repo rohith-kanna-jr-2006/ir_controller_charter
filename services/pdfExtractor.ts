@@ -6,6 +6,10 @@ import { TrainType } from '../types';
 // Set worker source locally from build to avoid cross-origin/version mismatches (Step 1 & 2)
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
+// Robust header detection for IR timetables
+// Matches "12623 CHENNAI - TVC" or "PGTGOC001 PGT-GOC GOODS" etc.
+const headerRegex = /(?:TRAIN\s*NO\.?|T\.?NO\.?|#)?\s*([A-Z0-9]{3,10})[\s\-\/\\\|]+([^0-9\n]{3,})/i;
+
 export const extractTextFromPdfFile = async (file: File): Promise<string> => {
   const arrayBuffer = await file.arrayBuffer();
   // Use .promise to get the actual Document proxy (Step 3)
@@ -48,8 +52,11 @@ export const parseTimetableText = (text: string) => {
 
   // STEP 1: DETECT ALL TRAIN SECTIONS OR USE FULL TEXT
   const getTNum = (s: string) => {
-    const m = s.match(/\b(\d{4,6})\b/);
-    return m ? m[1] : null;
+    // Priority: Alphanumeric strings at the start OR digits in boundaries
+    const startMatch = s.match(/^\s*([A-Z0-9]{3,10})\s+/i);
+    if (startMatch) return startMatch[1];
+    const boundaryMatch = s.match(/\b(\d{4,6})\b/);
+    return boundaryMatch ? boundaryMatch[1] : null;
   };
 
   const sections: { headerLine: string; lines: string[]; text: string }[] = [];
@@ -60,10 +67,10 @@ export const parseTimetableText = (text: string) => {
     const trimmed = line.trim();
     if (!trimmed) return;
     
-    const timeMatchesInLine = trimmed.match(/(\d{1,2}:\d{2})/g) || [];
-    const isExplicitHeader = /^(TRAIN|SERVICE|SCHEDULE|T\.?NO\.?|SR\s*NO)\s+/i.test(trimmed) || /^#\s*\d+/.test(trimmed);
-    const hasNumAndName = /^\s*\d{4,6}[\s\-\/\\\|]+[A-Z]/.test(trimmed);
-    const isLikelyHeader = (isExplicitHeader || hasNumAndName) && trimmed.length < 80 && timeMatchesInLine.length === 0 && !trimmed.includes('Station Name');
+    const timeMatchesInLine: string[] = trimmed.match(/(\d{1,2}:\d{2})/g) || [];
+    const isExplicitHeader = /^(TRAIN|SERVICE|SCHEDULE|T\.?NO\.?|SR\s*NO)\s+/i.test(trimmed) || /^#\s*[A-Z0-9]+/.test(trimmed);
+    const hasNumAndName = /^\s*[A-Z0-9]{3,10}[\s\-\/\\\|]+[A-Z]/.test(trimmed);
+    const isLikelyHeader = (isExplicitHeader || hasNumAndName) && trimmed.length < 90 && timeMatchesInLine.length === 0 && !trimmed.includes('Station Name');
 
     if (isLikelyHeader) {
       const newNum = getTNum(trimmed);
@@ -154,7 +161,7 @@ export const parseTimetableText = (text: string) => {
         }
 
         const tokens = trimmedRow.split(/\s+/).filter(Boolean);
-        const timeMatches = trimmedRow.match(/(\d{1,2}:\d{2})/g) || [];
+        const timeMatches: string[] = trimmedRow.match(/(\d{1,2}:\d{2})/g) || [];
         if (timeMatches.length === 0) continue;
 
         let stationCode = 'STN';
@@ -171,13 +178,24 @@ export const parseTimetableText = (text: string) => {
           });
 
           if (codeTokenIdx !== -1) {
-             stationCode = tokens[codeTokenIdx].replace(/[()]/g, '');
-             // Name is usually between code and first time, OR before code
-             if (codeTokenIdx < timeIndices[0]) {
-                stationName = tokens.slice(codeTokenIdx + 1, timeIndices[0]).join(' ');
-                if (!stationName) stationName = tokens.slice(Math.max(0, codeTokenIdx - 2), codeTokenIdx).join(' ');
+             // Heuristic: If we have multiple potential codes, prefer the one in parentheses or the one furthest to the right before times
+             const parenthesisIdx = tokens.findIndex(t => /^\([A-Z0-9]{2,5}\)$/.test(t));
+             const finalCodeIdx = parenthesisIdx !== -1 ? parenthesisIdx : codeTokenIdx;
+             
+             stationCode = tokens[finalCodeIdx].replace(/[()]/g, '');
+             
+             // Robust Name detection: 
+             // 1. If code was in parentheses, the name is likely everything before it.
+             // 2. Otherwise, use the previous logic.
+             if (finalCodeIdx < timeIndices[0]) {
+                const potentialName = tokens.slice(0, finalCodeIdx).filter(t => !/^\d+$/.test(t)).join(' ');
+                if (potentialName.length > 2) {
+                   stationName = potentialName;
+                } else {
+                   stationName = tokens.slice(finalCodeIdx + 1, timeIndices[0]).join(' ');
+                }
              } else {
-                stationName = tokens.slice(0, Math.max(0, codeTokenIdx)).join(' ');
+                stationName = tokens.slice(0, finalCodeIdx).filter(t => !/^\d+$/.test(t)).join(' ');
              }
           } else {
              const hasLeadingIndex = /^\d+$/.test(tokens[0]);
@@ -188,19 +206,19 @@ export const parseTimetableText = (text: string) => {
           
           // KM EXTRACTION: Look for numeric tokens after the times/name
           let km = -1;
-          const numericTokens = tokens.filter(tok => /^\d{1,5}$/.test(tok));
-          if (numericTokens.length >= 2) {
-             // Heuristic: The larger number towards the end is often KM
-             const potKm = parseInt(numericTokens[numericTokens.length - 1]);
-             if (potKm >= 0) km = potKm;
+          const numericTokens = tokens.filter((tok, idx) => /^\d{1,5}$/.test(tok) && !timeMatches.includes(tok) && (idx > 0 || tokens.length > 5));
+          if (numericTokens.length >= 1) {
+             // Heuristic: The largest number is often KM
+             const potKms = numericTokens.map(t => parseInt(t)).filter(n => n > 0 && n < 5000);
+             if (potKms.length > 0) km = Math.max(...potKms);
           }
 
-          const arrivalRaw = tokens[timeIndices[0]];
-          const departureRaw = timeIndices.length > 1 ? tokens[timeIndices[1]] : arrivalRaw;
+          const arrivalRaw = tokens[timeIndices[0]].replace('.', ':');
+          const departureRaw = timeIndices.length > 1 ? tokens[timeIndices[1]].replace('.', ':') : arrivalRaw;
 
           intermediateStops.push({ 
-            stationCode: stationCode.toUpperCase(), 
-            stationName: stationName.replace(/[^A-Za-z\s()]/g, '').trim() || stationCode,
+            stationCode: stationCode.toUpperCase().replace(/[^A-Z0-9]/g, ''), 
+            stationName: stationName.replace(/[^A-Za-z0-9\s()]/g, '').trim() || stationCode,
             arrival: arrivalRaw, 
             departure: departureRaw,
             day: parseInt(trimmedRow.match(/Day\s*(\d+)/i)?.[1] || '-1'),
@@ -348,14 +366,24 @@ function assembleTrain(number: string, name: string, stops: any[], context: stri
   
   // Category DETECTION (Step 1 & 2)
   if (searchStr.includes('RAJDHANI')) finalType = TrainType.RAJDHANI;
-  else if (searchStr.includes('SUPERFAST') || searchStr.includes('SF')) finalType = TrainType.SUPERFAST;
-  else if (searchStr.includes('PASSENGER')) finalType = TrainType.PASSENGER;
   else if (searchStr.includes('VANDE BHARAT') || searchStr.includes('VB')) finalType = TrainType.VANDE_BHARAT;
-  else if (searchStr.includes('SHATABDI')) finalType = TrainType.SUPERFAST; // Assume SF for Shatabdi
-  else if (searchStr.includes('DURONTO')) finalType = TrainType.SUPERFAST;
-  else if (searchStr.includes('ANTYODAYA')) finalType = TrainType.SUPERFAST;
-  else if (searchStr.includes('GARIB RATH')) finalType = TrainType.EXPRESS;
-  else if (searchStr.includes('MEMU') || searchStr.includes('DEMU')) finalType = TrainType.PASSENGER;
+  else if (searchStr.includes('JAN SHATABDI')) finalType = TrainType.JAN_SHATABDI;
+  else if (searchStr.includes('SHATABDI')) finalType = TrainType.SHATABDI;
+  else if (searchStr.includes('DURONTO')) finalType = TrainType.DURONTO;
+  else if (searchStr.includes('HUMSAFAR')) finalType = TrainType.HUMSAFAR;
+  else if (searchStr.includes('SAMPARK KRANTI')) finalType = TrainType.SAMPARK_KRANTI;
+  else if (searchStr.includes('GARIB RATH')) finalType = TrainType.GARIB_RATH;
+  else if (searchStr.includes('TEJAS')) finalType = TrainType.TEJAS;
+  else if (searchStr.includes('GATIMAAN')) finalType = TrainType.GATIMAAN;
+  else if (searchStr.includes('UDAY')) finalType = TrainType.UDAY;
+  else if (searchStr.includes('ANTYODAYA')) finalType = TrainType.ANTYODAYA;
+  else if (searchStr.includes('SUPERFAST') || searchStr.includes('SF')) finalType = TrainType.SUPERFAST;
+  else if (searchStr.includes('MEMU') || searchStr.includes('DEMU')) finalType = TrainType.MEMU_DEMU;
+  else if (searchStr.includes('PASSENGER')) finalType = TrainType.PASSENGER;
+  else if (searchStr.includes('SUBURBAN')) finalType = TrainType.SUBURBAN;
+  else if (searchStr.includes('MIXED')) finalType = TrainType.MIXED;
+  else if (searchStr.includes('INTERCITY')) finalType = TrainType.INTERCITY;
+  else if (searchStr.includes('GOODS') || searchStr.includes('FREIGHT')) finalType = TrainType.FREIGHT;
 
   // FREQUENCY DETECTION (Step 4: Days of Service) - Robust logic
   let days: number[] = [0, 1, 2, 3, 4, 5, 6];

@@ -43,8 +43,8 @@ const StopSchema = new Schema<IStop>(
 
 const TrainSchema = new Schema<ITrain>(
   {
-    id: { type: String, required: true, unique: true },
-    trainNumber: { type: String, required: true },
+    id: { type: String, required: true, unique: true, index: true },
+    trainNumber: { type: String, required: true, unique: true, index: true },
     trainName: { type: String, required: true },
     type: { type: String, required: true },
     priority: { type: String, required: true },
@@ -56,10 +56,11 @@ const TrainSchema = new Schema<ITrain>(
   { timestamps: true }
 );
 
-// Create indexes
-// (trainNumber is already unique: true in schema definition)
+// Create indexes for common filtering and sorting patterns
 TrainSchema.index({ type: 1 });
 TrainSchema.index({ priority: 1 });
 TrainSchema.index({ createdAt: -1 });
+// Compound index for registry view sorting
+TrainSchema.index({ priority: 1, trainNumber: 1 });
 
 export const Train = mongoose.model<ITrain>('Train', TrainSchema);

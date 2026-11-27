@@ -138,7 +138,8 @@ class TrainService {
     localStorage.setItem(this.dbKey, JSON.stringify(updated));
 
     if (this.serverAvailable) {
-      fetch(`${this.apiUrl}/api/trains/${id}`, { method: "DELETE" }).catch(err => console.warn("Delete sync failed", err));
+      const res = await fetch(`${this.apiUrl}/api/trains/${id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error(`Server delete failed: ${res.status} ${res.statusText}`);
     }
   }
 
@@ -149,11 +150,12 @@ class TrainService {
     localStorage.setItem(this.dbKey, JSON.stringify(updated));
 
     if (this.serverAvailable) {
-      fetch(`${this.apiUrl}/api/trains/bulk/delete`, {
+      const res = await fetch(`${this.apiUrl}/api/trains/bulk/delete`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ids: Array.from(ids) }),
-      }).catch(error => console.warn("Bulk delete failed", error));
+      });
+      if (!res.ok) throw new Error(`Server bulk delete failed: ${res.status} ${res.statusText}`);
     }
   }
 
