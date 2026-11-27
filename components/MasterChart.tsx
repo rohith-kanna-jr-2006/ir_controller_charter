@@ -2,9 +2,10 @@
 import React, { useEffect, useRef, useState, useMemo } from 'react';
 // Fix: Import d3 as a namespace to resolve "no exported member" errors during build
 import * as d3 from 'd3';
-import { TrainPath, Station, ChartConfig, parseConfigDate } from '../types';
+import { TrainPath, Station, Stop, ChartConfig, parseConfigDate } from '../types';
 import { DIVISIONS, GET_JUNCTION_HUBS } from '../constants';
 import { normalizeTime as normalizeTimeUtil } from '../src/utils/chartMath';
+import { detectConflicts, Conflict } from '../src/utils/conflictEngine';
 
 interface MasterChartProps {
   trains: TrainPath[];
@@ -224,17 +225,13 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
       return pB - pA; // Descending: 9, 8, 7... 1 (P1 is last/top)
     });
 
-    // Conflict detection (Overtakes and Crossings)
-    const findIntersection = (p1: any, p2: any, p3: any, p4: any) => {
-      const det = (p2.x - p1.x) * (p4.y - p3.y) - (p2.y - p1.y) * (p4.x - p3.x);
-      if (Math.abs(det) < 0.01) return null;
-      const t = ((p3.x - p1.x) * (p4.y - p3.y) - (p3.y - p1.y) * (p4.x - p3.x)) / det;
-      const u = ((p3.x - p1.x) * (p2.y - p1.y) - (p3.y - p1.y) * (p2.x - p1.x)) / det;
-      if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
-        return { x: p1.x + t * (p2.x - p1.x), y: p1.y + t * (p2.y - p1.y) };
-      }
-      return null;
-    };
+    // Conflict detection via shared engine
+    const chartStartMs = chartStart.getTime();
+    const allStopsCoords = (stop: Stop) => ({
+      x: (stop.arrivalTime instanceof Date ? stop.arrivalTime.getTime() : new Date(stop.arrivalTime).getTime()) - chartStartMs,
+      y: stop.km ?? 0,
+    });
+    const conflicts = detectConflicts(uniqueTrains, allStopsCoords);
 
     processedTrains.forEach(train => {
       const allPoints = train.renderPoints.filter(p => !isNaN(p.x));
@@ -321,44 +318,29 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
     });
 
 
-    // STEP 6: IMPROVED INTERSECTION MARKS
+    // STEP 6: IMPROVED INTERSECTION MARKS via shared conflict engine
     // Define Glow/Shadow Filter
     const defs = svg.select("defs").size() > 0 ? svg.select("defs") : svg.append("defs");
     defs.append("filter").attr("id", "marker-glow")
       .append("feGaussianBlur").attr("stdDeviation", "2").attr("result", "coloredBlur");
 
-    for (let i = 0; i < processedTrains.length; i++) {
-      for (let j = i + 1; j < processedTrains.length; j++) {
-        const t1 = processedTrains[i];
-        const t2 = processedTrains[j];
-        for (let k = 0; k < t1.renderPoints.length - 1; k++) {
-          for (let l = 0; l < t2.renderPoints.length - 1; l++) {
-            const intersect = findIntersection(t1.renderPoints[k], t1.renderPoints[k+1], t2.renderPoints[l], t2.renderPoints[l+1]);
-            if (intersect && intersect.x >= 0 && intersect.x <= innerWidth) {
-              const dy1 = t1.renderPoints[k+1].y - t1.renderPoints[k].y;
-              const dy2 = t2.renderPoints[l+1].y - t2.renderPoints[l].y;
-              const isOvertake = (dy1 * dy2 > 0);
-              
-              const mGroup = markersLayer.append("g").attr("transform", `translate(${intersect.x}, ${intersect.y})`);
+    conflicts.forEach((c: Conflict) => {
+      const mGroup = markersLayer.append("g").attr("transform", `translate(${c.location.x}, ${c.location.y})`);
 
-              if (isOvertake) {
-                // PREMIUM OVERTAKE MARKER (Amber Circle with Glow)
-                mGroup.append("circle").attr("r", 7).attr("fill", "#f59e0b").attr("opacity", 0.3).attr("filter", "url(#marker-glow)");
-                mGroup.append("circle").attr("r", 5).attr("fill", "#f59e0b").attr("stroke", "white").attr("stroke-width", 1.5);
-                mGroup.append("circle").attr("r", 1.5).attr("fill", "white");
-              } else {
-                // PREMIUM CROSSING MARKER (Indigo Diamond)
-                const dSize = 5;
-                mGroup.append("polygon")
-                  .attr("points", `0,-${dSize} ${dSize},0 0,${dSize} -${dSize},0`)
-                  .attr("fill", "#4f46e5").attr("stroke", "white").attr("stroke-width", 1.5);
-                mGroup.append("circle").attr("r", 1).attr("fill", "white");
-              }
-            }
-          }
-        }
+      if (c.type === 'overtake') {
+        // PREMIUM OVERTAKE MARKER (Amber Circle with Glow)
+        mGroup.append("circle").attr("r", 7).attr("fill", "#f59e0b").attr("opacity", 0.3).attr("filter", "url(#marker-glow)");
+        mGroup.append("circle").attr("r", 5).attr("fill", "#f59e0b").attr("stroke", "white").attr("stroke-width", 1.5);
+        mGroup.append("circle").attr("r", 1.5).attr("fill", "white");
+      } else {
+        // PREMIUM CROSSING MARKER (Indigo Diamond)
+        const dSize = 5;
+        mGroup.append("polygon")
+          .attr("points", `0,-${dSize} ${dSize},0 0,${dSize} -${dSize},0`)
+          .attr("fill", "#4f46e5").attr("stroke", "white").attr("stroke-width", 1.5);
+        mGroup.append("circle").attr("r", 1).attr("fill", "white");
       }
-    }
+    });
 
   }, [trains, stations, config, onTrainClick, dimensions, junctionCodes]);
   return (

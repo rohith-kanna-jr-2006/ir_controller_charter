@@ -3,6 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { connectDatabase, disconnectDatabase } from './server/config';
 import trainRoutes from './server/routes/trains';
+import conflictsRoutes from './server/routes/conflicts';
 
 // catch uncaught errors early
 process.on('uncaughtException', err => {
@@ -37,6 +38,7 @@ app.get('/health', (req, res) => {
 
 // Routes
 app.use('/api/trains', trainRoutes);
+app.use('/api/conflicts', conflictsRoutes);
 
 // Error handling middleware
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
