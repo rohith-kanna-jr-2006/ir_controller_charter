@@ -4,9 +4,12 @@ import MasterChart from './components/MasterChart';
 import ControlBar from './components/ControlBar';
 import AddTrainModal from './components/AddTrainModal';
 import { ZONES, DIVISIONS, GET_JUNCTION_HUBS } from './constants';
-import { ChartConfig, TrainPath, Station, TrainType, parseConfigDate } from './types';
+import { ChartConfig, TrainPath, Station, TrainType, parseConfigDate, Stop } from './types';
 import { trainService } from './services/trainService';
 import ShiftSelector from './src/components/ShiftSelector';
+import HandoverPanel from './src/components/HandoverPanel';
+import { authService, AuthUser } from './src/services/auth';
+import { detectConflicts, Conflict } from './src/utils/conflictEngine';
 
 type ViewMode = 'HOME' | 'CHART' | 'TRAINS';
 
@@ -37,6 +40,10 @@ const App: React.FC = () => {
   const [selectedTrain, setSelectedTrain] = useState<TrainPath | null>(null);
   const [editingTrain, setEditingTrain] = useState<TrainPath | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [isHandoverOpen, setIsHandoverOpen] = useState(false);
+  const [cautionOrders, setCautionOrders] = useState<any[]>([]);
+  const [lineBlocks, setLineBlocks] = useState<any[]>([]);
   const [hiddenTrains, setHiddenTrains] = useState<Set<string>>(new Set());
   const [selectedForDeletion, setSelectedForDeletion] = useState<Set<string>>(new Set());
 
@@ -63,6 +70,12 @@ const App: React.FC = () => {
 
   useEffect(() => {
     refreshData();
+  }, []);
+
+  // Hydrate the on-duty session (token may already exist in localStorage)
+  useEffect(() => {
+    if (!authService.getToken()) return;
+    authService.me().then(setAuthUser).catch(() => setAuthUser(null));
   }, []);
 
   const activeDivision = useMemo(() => DIVISIONS.find(d => d.id === config.division) || DIVISIONS[0], [config.division]);
@@ -163,6 +176,39 @@ const App: React.FC = () => {
       return []; 
     }
   }, [trains, config, displayStations]);
+
+  // Fetch operational overlays (caution orders + active line blocks) for the authenticated shift
+  useEffect(() => {
+    if (!authUser) {
+      setCautionOrders([]);
+      setLineBlocks([]);
+      return;
+    }
+    const load = async () => {
+      try {
+        const [co, lb] = await Promise.all([
+          authService.authenticatedFetch(`/api/caution-orders?shift=${authUser.shift}`).then(r => r.ok ? r.json() : []),
+          authService.authenticatedFetch(`/api/line-blocks?shift=${authUser.shift}&status=ACTIVE`).then(r => r.ok ? r.json() : []),
+        ]);
+        setCautionOrders(co || []);
+        setLineBlocks(lb || []);
+      } catch (e) {
+        console.warn('Failed to load operational overlays', e);
+      }
+    };
+    load();
+  }, [authUser]);
+
+  // Conflicts for the current board (shared engine, projected onto the chart's day window)
+  const chartConflicts = useMemo<Conflict[]>(() => {
+    const list = filteredTrainsForChart.filter(t => !hiddenTrains.has(t.id));
+    if (list.length === 0 || displayStations.length === 0) return [];
+    const chartStart = parseConfigDate(config.date);
+    chartStart.setHours(config.startTime, 0, 0, 0);
+    const base = chartStart.getTime();
+    const coords = (stop: Stop) => ({ x: stop.arrivalTime.getTime() - base, y: stop.km ?? 0 });
+    return detectConflicts(list, coords);
+  }, [filteredTrainsForChart, hiddenTrains, displayStations, config]);
 
   const allTrainsFiltered = useMemo(() => {
     // limit registry to selected division stations as well as search string
@@ -861,7 +907,15 @@ const App: React.FC = () => {
         </div>
         
         <div className="flex gap-4 items-center">
-          <ShiftSelector />
+          <button
+            onClick={() => setIsHandoverOpen(true)}
+            disabled={!authUser}
+            className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 rounded-lg text-[9px] font-black uppercase tracking-widest text-white transition-colors"
+            title="Shift handover & export"
+          >
+            Handover
+          </button>
+          <ShiftSelector onAuthed={setAuthUser} />
           <div className="flex items-center gap-2 text-[9px] uppercase tracking-tighter text-slate-400">
             <span className={`w-2 h-2 rounded-full ${isLoading ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'}`}></span>
             {isLoading ? 'Syncing...' : 'DB Online'}
@@ -895,7 +949,7 @@ const App: React.FC = () => {
         {viewMode === 'CHART' && (
           <div className="flex-grow flex min-h-0 relative overflow-hidden bg-slate-100">
             <div className="flex-grow flex p-3 min-h-0 overflow-hidden relative">
-              <MasterChart trains={filteredTrainsForChart.filter(t => !hiddenTrains.has(t.id))} stations={displayStations} config={config} onTrainClick={handleSelectTrain} />
+              <MasterChart trains={filteredTrainsForChart.filter(t => !hiddenTrains.has(t.id))} stations={displayStations} config={config} onTrainClick={handleSelectTrain} cautionOrders={cautionOrders} lineBlocks={lineBlocks} />
             </div>
             <aside className={`${isSidebarOpen ? 'w-80' : 'w-0'} bg-white border-l border-slate-200 transition-all duration-300 flex flex-col overflow-hidden shadow-xl z-20`}>
               <div className="flex border-b border-slate-100 bg-slate-50/50">
@@ -1004,6 +1058,22 @@ const App: React.FC = () => {
         chartDate={config.date}
         initialTrain={editingTrain}
       />
+
+      {isHandoverOpen && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-6 bg-slate-900/80 backdrop-blur-sm" onClick={() => setIsHandoverOpen(false)}>
+          <div onClick={e => e.stopPropagation()} className="bg-white w-full max-w-2xl shadow-2xl rounded-3xl border border-slate-200 overflow-hidden h-[420px]">
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+              <h2 className="text-[11px] font-black uppercase tracking-widest text-slate-500">Shift Handover — {config.board}</h2>
+              <button onClick={() => setIsHandoverOpen(false)} className="p-1.5 bg-slate-100 text-slate-400 hover:text-slate-600 rounded-full">
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
+              </button>
+            </div>
+            <div className="h-[calc(100%-57px)]">
+              <HandoverPanel user={authUser} trains={filteredTrainsForChart.filter(t => !hiddenTrains.has(t.id))} conflicts={chartConflicts} board={config.board} onClose={() => setIsHandoverOpen(false)} />
+            </div>
+          </div>
+        </div>
+      )}
 
       {selectedTrain && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-6 bg-slate-900/80 backdrop-blur-sm">

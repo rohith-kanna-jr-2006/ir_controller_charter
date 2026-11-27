@@ -12,6 +12,8 @@ interface MasterChartProps {
   stations: Station[];
   config: ChartConfig;
   onTrainClick: (train: TrainPath) => void;
+  cautionOrders?: any[];
+  lineBlocks?: any[];
 }
 
 const findStationGlobally = (stationId: string): Station | undefined => {
@@ -36,7 +38,7 @@ const safeTime = (d: any) => {
   return { h: 0, m: 0 };
 };
 
-const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onTrainClick }) => {
+const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onTrainClick, cautionOrders = [], lineBlocks = [] }) => {
   const svgRef = useRef<SVGSVGElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
@@ -342,7 +344,44 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
       }
     });
 
-  }, [trains, stations, config, onTrainClick, dimensions, junctionCodes]);
+    // STEP 7: OPERATIONAL OVERLAYS (caution orders + line blocks)
+    if (cautionOrders.length || lineBlocks.length) {
+      const ovG = g.append("g").attr("class", "overlays").attr("clip-path", "url(#chart-clip)");
+      const shiftHours = (shift: string) => (shift || '00-24').split('-').map(Number);
+
+      cautionOrders.forEach((co: any) => {
+        const st = stations.find(s => s.code === co.stationCode);
+        if (!st) return;
+        const x = xScale(normalizeTime(new Date(co.startTime)));
+        const y = yScale(st.km);
+        const color = co.type === 'STOP' ? '#ef4444' : co.type === 'ENGINEERING' ? '#8b5cf6' : '#f59e0b';
+        ovG.append("line")
+          .attr("x1", x).attr("x2", x).attr("y1", 0).attr("y2", innerHeight)
+          .attr("stroke", color).attr("stroke-width", 1).attr("stroke-dasharray", "4,4").attr("opacity", 0.4);
+        ovG.append("rect")
+          .attr("x", x - 4).attr("y", y - 4).attr("width", 8).attr("height", 8)
+          .attr("fill", color).attr("stroke", "white").attr("stroke-width", 1);
+      });
+
+      lineBlocks.forEach((lb: any) => {
+        if (lb.status === 'CANCELLED') return;
+        const [sh, se] = shiftHours(lb.shift);
+        const t1 = new Date(chartStart); t1.setHours(sh, 0, 0, 0);
+        const t2 = new Date(chartStart); t2.setHours(se, 0, 0, 0);
+        const x1 = xScale(normalizeTime(t1));
+        const x2 = xScale(normalizeTime(t2));
+        const yTop = yScale(lb.endKm);
+        const yBot = yScale(lb.startKm);
+        const color = lb.direction === 'UP' ? '#38bdf8' : '#f472b6';
+        ovG.append("rect")
+          .attr("x", x1).attr("y", Math.min(yTop, yBot))
+          .attr("width", Math.max(2, x2 - x1)).attr("height", Math.abs(yTop - yBot))
+          .attr("fill", color).attr("opacity", 0.15)
+          .attr("stroke", color).attr("stroke-width", 0.5);
+      });
+    }
+
+  }, [trains, stations, config, onTrainClick, dimensions, junctionCodes, cautionOrders, lineBlocks]);
   return (
     <div ref={containerRef} className="w-full h-full bg-white rounded-2xl shadow-inner border border-slate-300 relative overflow-hidden">
       <svg ref={svgRef} width="100%" height="100%" className="overflow-visible" />

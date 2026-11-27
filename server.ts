@@ -7,6 +7,7 @@ import conflictsRoutes from './server/routes/conflicts';
 import authRoutes from './server/routes/auth';
 import cautionOrderRoutes from './server/routes/cautionOrders';
 import lineBlockRoutes from './server/routes/lineBlocks';
+import exportRoutes from './server/routes/export';
 
 // catch uncaught errors early
 process.on('uncaughtException', err => {
@@ -45,6 +46,7 @@ app.use('/api/conflicts', conflictsRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/caution-orders', cautionOrderRoutes);
 app.use('/api/line-blocks', lineBlockRoutes);
+app.use('/api/export', exportRoutes);
 
 // Error handling middleware
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {

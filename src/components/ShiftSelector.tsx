@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { authService, Shift, AuthUser } from '../services/auth';
 
 interface ShiftSelectorProps {
-  onAuthed?: (user: AuthUser) => void;
+  onAuthed?: (user: AuthUser | null) => void;
 }
 
 const SHIFTS: Array<{ value: Shift; label: string }> = [
@@ -50,6 +50,7 @@ const ShiftSelector: React.FC<ShiftSelectorProps> = ({ onAuthed }) => {
   const handleLogout = () => {
     authService.logout();
     setUser(null);
+    onAuthed?.(null);
   };
 
   if (user) {
