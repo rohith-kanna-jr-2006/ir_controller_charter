@@ -4,6 +4,9 @@ import dotenv from 'dotenv';
 import { connectDatabase, disconnectDatabase } from './server/config';
 import trainRoutes from './server/routes/trains';
 import conflictsRoutes from './server/routes/conflicts';
+import authRoutes from './server/routes/auth';
+import cautionOrderRoutes from './server/routes/cautionOrders';
+import lineBlockRoutes from './server/routes/lineBlocks';
 
 // catch uncaught errors early
 process.on('uncaughtException', err => {
@@ -39,6 +42,9 @@ app.get('/health', (req, res) => {
 // Routes
 app.use('/api/trains', trainRoutes);
 app.use('/api/conflicts', conflictsRoutes);
+app.use('/api/auth', authRoutes);
+app.use('/api/caution-orders', cautionOrderRoutes);
+app.use('/api/line-blocks', lineBlockRoutes);
 
 // Error handling middleware
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {

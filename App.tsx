@@ -6,6 +6,7 @@ import AddTrainModal from './components/AddTrainModal';
 import { ZONES, DIVISIONS, GET_JUNCTION_HUBS } from './constants';
 import { ChartConfig, TrainPath, Station, TrainType, parseConfigDate } from './types';
 import { trainService } from './services/trainService';
+import ShiftSelector from './src/components/ShiftSelector';
 
 type ViewMode = 'HOME' | 'CHART' | 'TRAINS';
 
@@ -860,6 +861,7 @@ const App: React.FC = () => {
         </div>
         
         <div className="flex gap-4 items-center">
+          <ShiftSelector />
           <div className="flex items-center gap-2 text-[9px] uppercase tracking-tighter text-slate-400">
             <span className={`w-2 h-2 rounded-full ${isLoading ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'}`}></span>
             {isLoading ? 'Syncing...' : 'DB Online'}
