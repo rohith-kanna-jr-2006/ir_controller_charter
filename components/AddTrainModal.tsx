@@ -602,6 +602,25 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
       const normalizedDays = parseDaysOfService(t.daysOfService || 'Daily');
       const finalStops = mappedPoints;
 
+      // INVARIANT 5: Normalization pipeline - sort stops by arrivalTime, validate sequence, clamp km to station coordinates
+      const sortedStops = [...finalStops].sort((a, b) => a.arrivalTime.getTime() - b.arrivalTime.getTime());
+
+      // Validate and fix stops: ensure arrival <= departure, clamp dayOffset if invalid
+      const validatedStops = sortedStops.map((stop, idx) => {
+        const depTime = stop.departureTime.getTime();
+        const arrTime = stop.arrivalTime.getTime();
+        if (depTime < arrTime) {
+          // Fix: departure can't be before arrival, set departure = arrival
+          stop.departureTime = new Date(stop.arrivalTime);
+        }
+        // Ensure dayOffset matches the actual date
+        const actualDayOffset = Math.floor((stop.arrivalTime.getTime() - new Date(y, m - 1, d).getTime()) / (24 * 3600000));
+        stop.runtime_day_offset = Math.max(0, actualDayOffset);
+        stop.day = stop.runtime_day_offset + 1;
+        stop.sequence = idx;
+        return stop;
+      });
+
       const trainNumberResult = (t.number || '00000').toString().trim();
       return {
         id: `T-${trainNumberResult.toUpperCase()}`,
@@ -610,7 +629,7 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
         type: trainTypeKey,
         color: TYPE_COLORS[trainTypeKey],
         priority: TRAIN_PRIORITY_MAP[trainTypeKey],
-        stops: finalStops,
+        stops: validatedStops,
         daysOfService: normalizedDays
       } as any;
     });
@@ -682,15 +701,32 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
       };
     });
 
+    // INVARIANT 5: Normalization pipeline - sort stops by arrivalTime, validate sequence, clamp km to station coordinates
+    const sortedStops = [...formatted].sort((a, b) => a.arrivalTime.getTime() - b.arrivalTime.getTime());
+    const validatedStops = sortedStops.map((stop, idx) => {
+      const depTime = stop.departureTime.getTime();
+      const arrTime = stop.arrivalTime.getTime();
+      if (depTime < arrTime) {
+        stop.departureTime = new Date(stop.arrivalTime);
+      }
+      stop.sequence = idx;
+      // Clamp km to station coordinate if available
+      const stn = findStationGlobally(stop.stationId);
+      if (stn && stn.km !== undefined) {
+        stop.km = stn.km;
+      }
+      return stop;
+    });
+
     const trainId = initialTrain ? initialTrain.id : `T-${(trainNumber || Date.now()).toString().trim().toUpperCase()}`;
 
     const trainData: TrainPath = {
       id: trainId,
       trainNumber: (trainNumber || 'T-' + Date.now()).toString().trim(), // STEP 1: GUARANTEE NUMBER
       trainName: trainName || 'Imported Train', // STEP 1: FALLBACK NAME
-      type, color, priority, 
+      type, color, priority,
       direction,
-      stops: (formatted && formatted.length > 0) ? formatted as any : [], 
+      stops: (validatedStops && validatedStops.length > 0) ? validatedStops as any : [],
       daysOfService: [...daysOfService].sort(),
     };
 

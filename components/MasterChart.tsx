@@ -4,7 +4,6 @@ import React, { useEffect, useRef, useState, useMemo } from 'react';
 import * as d3 from 'd3';
 import { TrainPath, Station, Stop, ChartConfig, parseConfigDate } from '../types';
 import { DIVISIONS, GET_JUNCTION_HUBS } from '../constants';
-import { normalizeTime as normalizeTimeUtil } from '../src/utils/chartMath';
 import { detectConflicts, Conflict } from '../src/utils/conflictEngine';
 
 interface MasterChartProps {
@@ -80,11 +79,23 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
     const chartEnd = new Date(chartStart.getTime() + config.duration * 3600000);
     const CHART_DAY_MS = 24 * 3600000;
 
+    // Board station map for invariant 1: only plot stations belonging to active board
+    const stationMap = new Map<string, Station>();
+    stations.forEach(s => stationMap.set(s.code, s));
+
     // Normalize a time to fall within the chart's day window.
-    // Stops with day > 1 have times shifted forward by whole days;
-    // subtract (dayOffset * 24h) so they map correctly onto the single-day X-axis.
-    const normalizeTime = (d: Date): Date => {
-      return normalizeTimeUtil(d, chartStart, CHART_DAY_MS);
+    // Returns [clampedDateInChartWindow, absoluteElapsedMsSinceChartStart]
+    // Preserve monotonic elapsed time across days (invariant 2)
+    const normalizeTime = (d: Date): [Date, number] => {
+      const ms = d.getTime();
+      const chartStartMs = chartStart.getTime();
+      const absElapsed = ms - chartStartMs;  // keep forward time, not folded
+      // Clamp into [chartStart, chartStart+24h] for X-scale mapping
+      const diff = ms - chartStartMs;
+      const dayShift = Math.floor(diff / CHART_DAY_MS);
+      const normalizedMs = diff - dayShift * CHART_DAY_MS;
+      const clampedDate = new Date(chartStartMs + normalizedMs);
+      return [clampedDate, absElapsed];
     };
 
     const xScale = d3.scaleTime()
@@ -171,33 +182,39 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
       .attr("width", innerWidth)
       .attr("height", innerHeight);
 
-    // Deduplicate trains by trainNumber to prevent drawing the same train twice
-    const seenTrainNumbers = new Set<string>();
+    // INVARIANT 4: Deduplicate by instance id (base train id + daily instance suffix from App.tsx),
+    // NOT by trainNumber alone — multi-day instances of the same service must all render.
+    const seenInstanceIds = new Set<string>();
     const uniqueTrains = trains.filter(train => {
-      const key = train.trainNumber;
-      if (!key || seenTrainNumbers.has(key)) return false;
-      seenTrainNumbers.add(key);
+      const key = train.id;
+      if (!key || seenInstanceIds.has(key)) return false;
+      seenInstanceIds.add(key);
       return true;
     });
 
     const processedTrains = uniqueTrains.map(train => {
-      const renderPoints: Array<{x: number, y: number, time: Date, sequence?: number}> = [];
+      const renderPoints: Array<{x: number, y: number, time: Date, sequence?: number, absMs?: number, stationCode?: string, km?: number}> = [];
       const stopsToUse = train.stops || (train as any).points || [];
       
       stopsToUse.forEach(p => {
         const station = stations.find(s => s.code === (findStationGlobally(p.stationId)?.code || p.stationId.split('_')[0]));
-        if (station) {
-          const pArr = p.arrivalTime instanceof Date ? p.arrivalTime : new Date(p.arrivalTime);
-          const pDep = p.departureTime instanceof Date ? p.departureTime : new Date(p.departureTime);
-          const nArr = normalizeTime(pArr);
-          const nDep = normalizeTime(pDep);
+        // INVARIANT 1: Only plot stations belonging to the active board; skip out-of-board stops entirely
+        if (!station || !stationMap.has(station.code)) return;
 
-          if (!isNaN(nArr.getTime())) {
-            renderPoints.push({ x: xScale(nArr), y: yScale(station.km), time: nArr, sequence: p.sequence });
-          }
-          if (!isNaN(nDep.getTime())) {
-            renderPoints.push({ x: xScale(nDep), y: yScale(station.km), time: nDep, sequence: p.sequence });
-          }
+        const pArr = p.arrivalTime instanceof Date ? p.arrivalTime : new Date(p.arrivalTime);
+        const pDep = p.departureTime instanceof Date ? p.departureTime : new Date(p.departureTime);
+
+        // INVARIANT 1: Break polyline when consecutive stops are NOT adjacent on the active board.
+        // We'll handle segment breaking later in the per-train loop below; just return here to skip out-of-board.
+
+        const [nArr, absArr] = normalizeTime(pArr);
+        const [nDep, absDep] = normalizeTime(pDep);
+
+        if (!isNaN(nArr.getTime())) {
+          renderPoints.push({ x: xScale(nArr), y: yScale(station.km), time: nArr, sequence: p.sequence, absMs: absArr, stationCode: station.code, km: station.km });
+        }
+        if (!isNaN(nDep.getTime())) {
+          renderPoints.push({ x: xScale(nDep), y: yScale(station.km), time: nDep, sequence: p.sequence, absMs: absDep, stationCode: station.code, km: station.km });
         }
       });
       // Remove duplicate points (same station & time) to avoid redundant nodes
@@ -237,21 +254,48 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
 
     processedTrains.forEach(train => {
       const allPoints = train.renderPoints.filter(p => !isNaN(p.x));
+      // INVARIANT 3: Filter out trains with fewer than 2 valid consecutive station points on the active board
       if (allPoints.length < 2) return;
 
-      // BREAK LINE SEGMENTS (Avoid Connecting Across Boundaries or backwards jumps)
+      // INVARIANT 4: Deduplicate by trainNumber + abs direction + run instance
+      // (handled at App.tsx level via filteredTrainsForChart deduplication, but also guard here)
+
+      // INVARIANT 1 & 2: Break line segments based on board adjacency + monotonic time
       const segments: any[][] = [];
       let currentSeg: any[] = [];
 
       allPoints.forEach((p, idx) => {
         if (idx > 0) {
           const prev = allPoints[idx - 1];
-          // Detect Break: Large time gap or backward jump (though sorted)
-          const dt = p.time.getTime() - prev.time.getTime();
-          // Increase threshold to 24-48 hours to allow multi-day travel within one section
-          if (dt < 0 || dt > 48 * 3600000) { 
+          // INVARIANT 2: Break if time goes backward (not monotonically forward)
+          const dt = (p as any).absMs - (prev as any).absMs;
+          if (dt < 0) {
             if (currentSeg.length >= 2) segments.push(currentSeg);
             currentSeg = [];
+          }
+          // Gap between two consecutive points exceeds 6 hours — break the segment
+          if (dt > 6 * 3600000) {
+            if (currentSeg.length >= 2) segments.push(currentSeg);
+            currentSeg = [];
+          }
+          // MIDNIGHT WRAP: X wraps from right edge to left edge (23:xx -> 00:xx)
+          if (p.x < prev.x - 1) {
+            // Interpolate Y at the midnight boundary (x = innerWidth / x = 0)
+            const dxLeft = innerWidth - prev.x;
+            const dxRight = p.x;
+            const frac = dxLeft / (dxLeft + dxRight);
+            const yAtMidnight = prev.y + (p.y - prev.y) * frac;
+
+            // Close current segment at right edge
+            const closingPoint = { x: innerWidth, y: yAtMidnight, time: prev.time, absMs: (prev as any).absMs, stationCode: (prev as any).stationCode, km: (prev as any).km };
+            if (currentSeg.length >= 1) { // prev already in currentSeg
+              currentSeg.push(closingPoint);
+            }
+            if (currentSeg.length >= 2) segments.push(currentSeg);
+
+            // Start new segment at left edge
+            const openingPoint = { x: 0, y: yAtMidnight, time: p.time, absMs: (p as any).absMs, stationCode: (p as any).stationCode, km: (p as any).km };
+            currentSeg = [openingPoint]; // p is appended by the push below
           }
         }
         currentSeg.push(p);
@@ -259,9 +303,15 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
       if (currentSeg.length >= 2) segments.push(currentSeg);
 
       segments.forEach(points => {
+        // Only render segments with 2+ points (valid, non-orphan segments)
+        if (points.length < 2) return;
+
         // DRAW ONLY VISIBLE SEGMENTS
         const isVisible = points.some(p => p.x >= 0 && p.x <= innerWidth);
         if (!isVisible) return;
+
+        // Use the board station's KM for Y coordinate via stationMap
+        const boardStationMap = stationMap;
 
         const isFreight = train.type === 'FREIGHT';
         const priorityNum = parseInt(train.priority.replace('P', '')) || 9;
@@ -282,41 +332,43 @@ const MasterChart: React.FC<MasterChartProps> = ({ trains, stations, config, onT
           .attr("class", "cursor-pointer hover:opacity-100 transition-all")
           .on("click", (e) => { e.stopPropagation(); onTrainClick(train); });
 
-        // Highlight Halts
+        // Highlight Halts — only between consecutive points in the valid segment
         for (let i = 0; i < points.length - 1; i++) {
           const p1 = points[i];
           const p2 = points[i+1];
-          if (Math.abs(p1.y - p2.y) < 0.1 && Math.abs(p1.x - p2.x) > 1) {
+          // Only draw halt markers for segments on the same board station Y-level
+          const y1 = boardStationMap.get(p1.stationCode) ? yScale(boardStationMap.get(p1.stationCode).km) : yScale(0);
+          const y2 = boardStationMap.get(p2.stationCode) ? yScale(boardStationMap.get(p2.stationCode).km) : yScale(0);
+          if (Math.abs(y1 - y2) < 0.1 && Math.abs(p1.x - p2.x) > 1) {
             pathsLayer.append("line")
-              .attr("x1", p1.x).attr("y1", p1.y).attr("x2", p2.x).attr("y2", p2.y)
+              .attr("x1", p1.x).attr("y1", y1).attr("x2", p2.x).attr("y2", y2)
               .attr("stroke", train.color || "#475569").attr("stroke-width", strokeWidth + 2)
               .attr("stroke-linecap", "round").attr("opacity", 0.9);
           }
         }
-      });
 
-      // Labels (Visible range only)
-      const visiblePoints = allPoints.filter(p => p.x >= 0 && p.x <= innerWidth);
-      if (visiblePoints.length < 1) return;
+        // Labels (Visible range only) — only from valid segments
+        const visiblePoints = allPoints.filter(p => p.x >= 0 && p.x <= innerWidth);
+        if (visiblePoints.length < 1) return;
 
-      const trainNumber = (train as any).trainNumber || train.number || train.id;
-      const fullLabel = trainNumber;
+        const trainNumber = (train as any).trainNumber || train.number || train.id;
 
-      const drawLabelWithHalo = (p: any, anchor: string, isEnd: boolean) => {
-        const offset = isEnd ? 18 : -12;
-        const trainNumInt = parseInt(trainNumber.replace(/\D/g, '')) || 0;
-        const altOffset = (trainNumInt % 2 === 0) ? offset : (offset * -1.5);
-        const labelGroup = pathsLayer.append("g").attr("transform", `translate(${p.x}, ${p.y + altOffset})`);
-        labelGroup.append("text").attr("text-anchor", anchor).attr("class", "font-black text-[10px]").attr("stroke", "white").attr("stroke-width", 3).attr("opacity", 0.8).text(fullLabel);
-        labelGroup.append("text").attr("text-anchor", anchor).attr("class", "font-black text-[10px]").attr("fill", train.color || "#000").text(fullLabel);
-      };
+        const drawLabelWithHalo = (p: any, anchor: string, isEnd: boolean) => {
+          const offset = isEnd ? 18 : -12;
+          const trainNumInt = parseInt(trainNumber.replace(/\D/g, '')) || 0;
+          const altOffset = (trainNumInt % 2 === 0) ? offset : (offset * -1.5);
+          const labelGroup = pathsLayer.append("g").attr("transform", `translate(${p.x}, ${p.y + altOffset})`);
+          labelGroup.append("text").attr("text-anchor", anchor).attr("class", "font-black text-[10px]").attr("stroke", "white").attr("stroke-width", 3).attr("opacity", 0.8).text(trainNumber);
+          labelGroup.append("text").attr("text-anchor", anchor).attr("class", "font-black text-[10px]").attr("fill", train.color || "#000").text(trainNumber);
+        };
 
-      if (visiblePoints.length > 0) {
-        drawLabelWithHalo(visiblePoints[0], "start", false);
-        if (visiblePoints.length > 1) {
-          drawLabelWithHalo(visiblePoints[visiblePoints.length - 1], "end", true);
+        if (visiblePoints.length > 0) {
+          drawLabelWithHalo(visiblePoints[0], "start", false);
+          if (visiblePoints.length > 1) {
+            drawLabelWithHalo(visiblePoints[visiblePoints.length - 1], "end", true);
+          }
         }
-      }
+      });
     });
 
 

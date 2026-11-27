@@ -164,16 +164,36 @@ const App: React.FC = () => {
         }
       });
 
-      return instances.sort((a, b) => {
+      // INVARIANT 4: Deduplicate by normalized trainNumber — keep the instance
+      // with the most valid stops on the active board for the selected date.
+      const dedupMap = new Map<string, { inst: TrainPath; boardStops: number; dateSuffix: string }>();
+      instances.forEach(inst => {
+        const key = (inst.trainNumber || inst.id).trim().toUpperCase();
+        const boardStops = (inst.stops || []).filter(p => {
+          const stn = findStationGlobally(p.stationId);
+          return stn && displayStations.some(s => s.code === stn.code);
+        }).length;
+        const dateSuffix = inst.id.split('_').pop() || '';
+        const prev = dedupMap.get(key);
+        if (!prev) {
+          dedupMap.set(key, { inst, boardStops, dateSuffix });
+        } else if (boardStops > prev.boardStops ||
+                   (boardStops === prev.boardStops && dateSuffix.localeCompare(prev.dateSuffix) > 0)) {
+          dedupMap.set(key, { inst, boardStops, dateSuffix });
+        }
+      });
+      const deduped = Array.from(dedupMap.values()).map(v => v.inst);
+
+      return deduped.sort((a, b) => {
         const pA_num = parseInt((a.priority || 'P9').replace(/\D/g, ''), 10) || 9;
         const pB_num = parseInt((b.priority || 'P9').replace(/\D/g, ''), 10) || 9;
-        
+
         if (pA_num !== pB_num) return pA_num - pB_num;
         return (a.trainNumber || '').localeCompare(b.trainNumber || '', undefined, { numeric: true, sensitivity: 'base' });
       });
-    } catch (e) { 
+    } catch (e) {
       console.error("Filter Error:", e);
-      return []; 
+      return [];
     }
   }, [trains, config, displayStations]);
 

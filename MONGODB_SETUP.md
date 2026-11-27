@@ -15,8 +15,8 @@ The `.env` and `.env.local` files contain MongoDB connection settings:
 MONGODB_URI=mongodb://localhost:27017/indian-railways
 
 # Server configuration
-PORT=3001
-VITE_API_URL=http://localhost:3001
+PORT=5050
+VITE_API_URL=http://localhost:5050
 ```
 
 ### MongoDB Connection Options:
@@ -47,7 +47,7 @@ mongod
 npm run server:dev
 ```
 
-The server will start on `http://localhost:3001`
+The server will start on `http://localhost:5050`
 
 ### Terminal 3 - Frontend Development Server
 
@@ -55,7 +55,7 @@ The server will start on `http://localhost:3001`
 npm run dev
 ```
 
-Access the app at `http://localhost:5173`
+Access the app at `http://localhost:5180`
 
 ## API Endpoints
 
@@ -155,9 +155,9 @@ The following indexes are created automatically for performance:
 
 - Run: `npm install`
 
-### Port 3001 already in use
+### Port 5050 already in use
 
-- Kill the process: `lsof -ti:3001 | xargs kill -9` (macOS/Linux)
+- Kill the process: `lsof -ti:5050 | xargs kill -9` (macOS/Linux)
 - Or change `PORT` in `.env`
 
 ### CORS errors

@@ -1,7 +1,7 @@
 import { authService } from './auth';
 import { TrainPath } from '../../types';
 
-const API_URL = (import.meta as any).env?.VITE_API_URL || 'http://localhost:3001';
+const API_URL = (import.meta as any).env?.VITE_API_URL || 'http://localhost:5050';
 
 // shortcut: native browser download/print only (no pdfjs/jspdf); upgrade to server-side PDF when a real print driver is needed
 

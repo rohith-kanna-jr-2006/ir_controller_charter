@@ -4,7 +4,7 @@
 export class TrainService {
     constructor() {
         this.dbKey = "ir_central_database_v1";
-        this.apiUrl = (import.meta.env && import.meta.env.VITE_API_URL) || "http://localhost:3001";
+        this.apiUrl = (import.meta.env && import.meta.env.VITE_API_URL) || "http://localhost:5050";
         this.serverAvailable = true;
 
         // Check server availability on init

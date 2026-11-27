@@ -11,7 +11,7 @@ export interface LoginResponse {
   user: AuthUser;
 }
 
-const API_URL = (import.meta as any).env?.VITE_API_URL || 'http://localhost:3001';
+const API_URL = (import.meta as any).env?.VITE_API_URL || 'http://localhost:5050';
 const TOKEN_KEY = 'ir_controller_token';
 
 export class AuthService {

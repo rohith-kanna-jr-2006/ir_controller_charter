@@ -1,6 +1,6 @@
 const main = async () => {
   try {
-    const res = await fetch('http://localhost:3001/api/trains');
+    const res = await fetch('http://localhost:5050/api/trains');
     if (!res.ok) {
       console.log('STATUS:', res.status, res.statusText);
       console.log('BODY:', await res.text());
@@ -31,7 +31,7 @@ const main = async () => {
 
       if (parsedName !== train.name) {
         train.name = parsedName;
-        const putRes = await fetch(`http://127.0.0.1:3001/api/trains/${train.id}`, {
+        const putRes = await fetch(`http://127.0.0.1:5050/api/trains/${train.id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(train)

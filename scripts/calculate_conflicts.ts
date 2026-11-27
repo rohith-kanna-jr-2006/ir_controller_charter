@@ -11,7 +11,7 @@ async function run() {
      allTrains = JSON.parse(data);
   } catch (e) {
      try {
-       const res = await fetch('http://127.0.0.1:3001/api/trains');
+       const res = await fetch('http://127.0.0.1:5050/api/trains');
        allTrains = await res.json();
      } catch(err) {
        console.error('Failed to fetch from API', err);
