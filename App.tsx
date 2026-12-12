@@ -10,6 +10,7 @@ import ShiftSelector from './src/components/ShiftSelector';
 import HandoverPanel from './src/components/HandoverPanel';
 import { authService, AuthUser } from './src/services/auth';
 import { detectConflicts, Conflict } from './src/utils/conflictEngine';
+import { detectOperationalConflicts } from './src/utils/operationalConflictEngine';
 
 type ViewMode = 'HOME' | 'CHART' | 'TRAINS';
 
@@ -278,169 +279,43 @@ const App: React.FC = () => {
 
   const printConflictReport = () => {
     if (!selectedTrain) return;
-    
-    const kmMap = new Map<string, number>(displayStations.map(s => [s.id, s.km]));
-    const codeMap = new Map<string, string>(displayStations.map(s => [s.id, s.code]));
-    const nameMap = new Map<string, string>(displayStations.map(s => [s.id, s.name]));
 
-    const getSegments = (t: TrainPath) => {
-      const segs: { t1: number, y1: number, t2: number, y2: number, origin: string, dest: string, originName: string, destName: string, dir: number }[] = [];
-      let prevValid: { tArr: number, tDep: number, y: number, id: string, code: string, name: string } | null = null;
-      t.stops.forEach(p => {
-        if (kmMap.has(p.stationId)) {
-          const curr = { 
-            tArr: p.arrivalTime.getTime(), 
-            tDep: p.departureTime.getTime(), 
-            y: kmMap.get(p.stationId)!, 
-            id: p.stationId, 
-            code: codeMap.get(p.stationId)!,
-            name: nameMap.get(p.stationId)!
-          };
-          if (prevValid) {
-            segs.push({ 
-              t1: prevValid.tDep, y1: prevValid.y, 
-              t2: curr.tArr, y2: curr.y, 
-              origin: prevValid.code, dest: curr.code,
-              originName: prevValid.name,
-              destName: curr.name,
-              dir: Math.sign(curr.y - prevValid.y)
-            });
-          }
-          prevValid = curr;
-        }
-      });
-      return segs;
-    };
-
-    const targetSegs = getSegments(selectedTrain);
-    const conflicts: { otherTrain: string, otherName: string, otherSource: string, otherDest: string, type: string, details?: string, time: Date, location: string }[] = [];
+    // Use the operational conflict engine (schedule-based, not pixel-based).
+    // This correctly handles date-basis, midnight journeys, and station-code matching.
     const activeTrains = filteredTrainsForChart.filter(t => !hiddenTrains.has(t.id));
+    const operationalConflicts = detectOperationalConflicts([selectedTrain, ...activeTrains]);
 
-    for (const other of activeTrains) {
-      if (other.id === selectedTrain.id) continue;
-      const otherSegs = getSegments(other);
-
-      const otherFirst = other.stops[0];
-      const otherLast = other.stops[other.stops.length - 1];
-      const otherSource = findStationGlobally(otherFirst?.stationId)?.name || otherFirst?.stationCode || 'UNK';
-      const otherDest = findStationGlobally(otherLast?.stationId)?.name || otherLast?.stationCode || 'UNK';
-
-      for (const ts of targetSegs) {
-        for (const os of otherSegs) {
-          const s1_x = ts.t2 - ts.t1;
-          const s1_y = ts.y2 - ts.y1;
-          const s2_x = os.t2 - os.t1;
-          const s2_y = os.y2 - os.y1;
-
-          const denom = (-s2_x * s1_y + s1_x * s2_y);
-          if (denom === 0) continue;
-
-          // ua is the parameter for target segment (ts)
-          // ub is the parameter for other segment (os)
-          const ua = (s2_x * (ts.y1 - os.y1) - s2_y * (ts.t1 - os.t1)) / denom;
-          const ub = (-s1_y * (ts.t1 - os.t1) + s1_x * (ts.y1 - os.y1)) / denom;
-
-          // By using >= 0 and <= 1 we capture exactly boundary crosses
-          // We can use a tiny epsilon to avoid floating point misses for EXACT overlaps
-          const EPSILON = 0.0001;
-          if (ua >= -EPSILON && ua <= 1 + EPSILON && ub >= -EPSILON && ub <= 1 + EPSILON) {
-            // Clamp ua to 0-1 for accurate coordinate mapping
-            const clampedUa = Math.max(0, Math.min(1, ua));
-            const ixT = ts.t1 + clampedUa * (ts.t2 - ts.t1);
-            const ixY = ts.y1 + clampedUa * (ts.y2 - ts.y1); // Interpolated Distance/Station
-
-            const isSameDirection = ts.dir === os.dir;
-
-            let conflictDetails = '';
-            if (isSameDirection) {
-              // Same Slope (Overtaking) - Calculate Speed (Steepness)
-              const speedTarget = Math.abs((ts.y2 - ts.y1) / (ts.t2 - ts.t1));
-              const speedOther = Math.abs((os.y2 - os.y1) / (os.t2 - os.t1));
-              if (speedTarget > speedOther) {
-                conflictDetails = `Overtaking: Faster ${selectedTrain.trainNumber} passes slower ${other.trainNumber}`;
-              } else if (speedOther > speedTarget) {
-                conflictDetails = `Overtaking: Faster ${other.trainNumber} passes slower ${selectedTrain.trainNumber}`;
-              } else {
-                conflictDetails = `Overtaking: Identical speeds (Parallel run)`;
-              }
-            } else {
-              // Opposite Slopes
-              conflictDetails = `Crossing ("X" Shape Meet)`;
-            }
-
-            const stops = other.stops || (other as any).points || [];
-            const otherFirst = stops[0];
-            const otherLast = stops[stops.length - 1];
-            const otherSource = findStationGlobally(otherFirst?.stationId)?.name || otherFirst?.stationCode || 'UNK';
-            const otherDest = findStationGlobally(otherLast?.stationId)?.name || otherLast?.stationCode || 'UNK';
-
-            conflicts.push({
-              otherTrain: `${other.trainNumber}`,
-              otherName: other.trainName,
-              otherSource: otherSource,
-              otherDest: otherDest,
-              type: isSameDirection ? 'TRACK OVERTAKE' : 'MID-SECTION CROSSING',
-              details: conflictDetails,
-              time: new Date(ixT),
-              location: `Section: ${ts.originName} - ${ts.destName} (near km ${ixY.toFixed(1)})`
-            });
-          }
-        }
-      }
-
-      const tMap = new Map();
-      const sStops = selectedTrain?.stops || (selectedTrain as any)?.points || [];
-      sStops.forEach(p => tMap.set(p.stationId, p));
-
-      const oStops = other?.stops || (other as any)?.points || [];
-      oStops.forEach(op => {
-        if (kmMap.has(op.stationId) && tMap.has(op.stationId)) {
-          const tp = tMap.get(op.stationId);
-          const t_a = tp.arrivalTime.getTime();
-          const t_d = tp.departureTime.getTime();
-          const o_a = op.arrivalTime.getTime();
-          const o_d = op.departureTime.getTime();
-
-          if (Math.max(t_a, o_a) <= Math.min(t_d, o_d)) {
-             // Determine overall direction of travel for both trains
-             const tFirst = tMap.get(selectedTrain.stops[0].stationId);
-             const tLast = tMap.get(selectedTrain.stops[selectedTrain.stops.length-1].stationId);
-             const tDir = Math.sign(kmMap.get(tLast.stationId)! - kmMap.get(tFirst.stationId)!);
-
-             const oFirst = other.stops[0];
-             const oLast = other.stops[other.stops.length-1];
-             const oDir = Math.sign((kmMap.get(oLast.stationId) || 0) - (kmMap.get(oFirst.stationId) || 0));
-
-             const isSameDirection = tDir === oDir;
-
-             conflicts.push({
-               otherTrain: `${other.trainNumber}`,
-               otherName: other.trainName,
-               otherSource: otherSource,
-               otherDest: otherDest,
-               type: isSameDirection ? 'STATION OVERTAKE' : 'STATION CROSSING',
-               time: new Date(Math.max(t_a, o_a)),
-               location: `Station: ${nameMap.get(op.stationId)} (${codeMap.get(op.stationId)})`
-             });
-          }
-        }
-      });
-    }
-
-    // Deduplicate conflicts that happen exactly at the boundary (e.g. caught by both math intersection and station overlap)
-    const uniqueConflicts = [];
-    const conflictSet = new Set();
-    conflicts.forEach(c => {
-      // Tolerate slight mathematical differences in time (up to 1 minute) for deduplication
-      const timeMin = Math.round(c.time.getTime() / 60000);
-      const key = `${c.otherTrain}_${timeMin}_${c.type.includes('OVERTAKE') ? 'OVERTAKE' : 'CROSSING'}`;
-      if (!conflictSet.has(key)) {
-        conflictSet.add(key);
-        uniqueConflicts.push(c);
-      }
-    });
-
-    uniqueConflicts.sort((a,b) => a.time.getTime() - b.time.getTime());
+    // Map engine output to the report template shape.
+    const uniqueConflicts = operationalConflicts
+      .filter(c =>
+        c.train1.includes(selectedTrain.trainNumber || '') ||
+        c.train2.includes(selectedTrain.trainNumber || '')
+      )
+      .map(c => {
+        const isTargetFirst = c.train1.includes(selectedTrain.trainNumber || '');
+        const otherLabel = isTargetFirst ? c.train2 : c.train1;
+        const otherNumber = otherLabel.split(' - ')[0];
+        const otherName = otherLabel.split(' - ').slice(1).join(' - ');
+        const otherTrainObj = activeTrains.find(t => t.trainNumber === otherNumber);
+        const otherFirstStop = otherTrainObj?.stops[0];
+        const otherLastStop = otherTrainObj?.stops[otherTrainObj?.stops.length - 1];
+        const otherSource = findStationGlobally(otherFirstStop?.stationId)?.name || otherFirstStop?.stationCode || 'UNK';
+        const otherDest = findStationGlobally(otherLastStop?.stationId)?.name || otherLastStop?.stationCode || 'UNK';
+        const details = c.reason || c.type;
+        return {
+          otherTrain: otherNumber,
+          otherName,
+          otherSource,
+          otherDest,
+          type: c.type,
+          details,
+          time: c.time,
+          location: c.location,
+          windowStart: c.windowStart,
+          windowEnd: c.windowEnd,
+        };
+      })
+      .sort((a, b) => a.time.getTime() - b.time.getTime());
 
     const numCrossings = uniqueConflicts.filter(c => c.type.includes('CROSSING')).length;
     const numOvertakes = uniqueConflicts.filter(c => c.type.includes('OVERTAKE')).length;
@@ -563,17 +438,26 @@ const App: React.FC = () => {
             <tbody>
               ${uniqueConflicts.length === 0 ? '<tr><td colspan="5" style="text-align:center; padding: 30px; color: #94a3b8;">No mid-section crossings or overtakes detected for this train slice.</td></tr>' : ''}
               ${uniqueConflicts.map(c => {
-                const isStation = c.location.startsWith('Station:');
-                const locParts = c.location.replace(/^(Station:|Section:)\s*/, '').split(' (');
-                const mainLoc = locParts[0];
-                const detailLoc = locParts.length > 1 ? '(' + locParts[1] : '';
-                
+                const isSection = c.type.startsWith('SECTION') || c.type === 'UNCONFIRMED';
+                // Station events carry "Name (CODE)"; section events carry
+                // "Between X (XX) and Y (YY)" — parse accordingly.
+                const locMatch = c.location.match(/^(?:Between\s)?(.+?)\s\(([A-Z0-9]+)\)(?:\s(?:and|&)\s(.+?)\s\(([A-Z0-9]+)\))?$/);
+                const mainLoc = locMatch ? locMatch[1] : c.location;
+                const detailLoc = locMatch && locMatch[2]
+                  ? `(${locMatch[2]})` + (locMatch[3] ? ` and ${locMatch[3]} (${locMatch[4]})` : '')
+                  : (locMatch ? `(${locMatch[2]})` : '');
+                // Section events: show the overlap WINDOW, never an exact time.
+                const fmtT = (d: Date) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+                const timeCell = (isSection && c.windowStart && c.windowEnd)
+                  ? `${fmtT(c.windowStart)} – ${fmtT(c.windowEnd)} (window)`
+                  : fmtT(c.time);
+
                 return `
                   <tr>
-                     <td style="font-family: monospace; font-weight: 800; font-size: 14px;">${c.time.toLocaleTimeString([], { hour:'2-digit', minute:'2-digit', hourCycle:'h23' })}</td>
+                     <td style="font-family: monospace; font-weight: 800; font-size: 14px;">${timeCell}</td>
                      <td><span class="badge ${c.type.includes('OVERTAKE') ? 'badge-overtake' : 'badge-crossing'}">${c.type}</span></td>
                      <td>
-                       <div style="font-size: 10px; font-weight: 800; color: #64748b; text-transform: uppercase; margin-bottom: 2px;">${isStation ? 'At Station' : 'Mid-Section'}</div>
+                       <div style="font-size: 10px; font-weight: 800; color: #64748b; text-transform: uppercase; margin-bottom: 2px;">${isSection ? 'Mid-Section' : 'At Station'}</div>
                        <div style="font-weight: 800; color: #0f172a;">${mainLoc}</div>
                        <div style="font-size: 11px; color: #64748b; font-style: italic;">${detailLoc}</div>
                      </td>
