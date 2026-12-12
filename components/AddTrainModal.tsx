@@ -769,7 +769,6 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
             <div className="flex border-b border-slate-200 bg-white shadow-sm z-10">
               <button type="button" onClick={() => setActiveTab('MANUAL')} className={`flex-1 py-3 text-[10px] font-black uppercase tracking-widest transition-all ${activeTab === 'MANUAL' ? 'text-indigo-600 border-b-2 border-indigo-600 bg-indigo-50/20' : 'text-slate-400 hover:bg-slate-50'}`}>Manual Adjust</button>
               <button type="button" onClick={() => setActiveTab('EXTRACT')} className={`flex-1 py-3 text-[10px] font-black uppercase tracking-widest transition-all ${activeTab === 'EXTRACT' ? 'text-indigo-600 border-b-2 border-indigo-600 bg-indigo-50/20' : 'text-slate-400 hover:bg-slate-50'}`}>Extract PDF</button>
-              <button type="button" onClick={() => setActiveTab('IMPORT')} className={`flex-1 py-3 text-[10px] font-black uppercase tracking-widest transition-all ${activeTab === 'IMPORT' ? 'text-indigo-600 border-b-2 border-indigo-600 bg-indigo-50/20' : 'text-slate-400 hover:bg-slate-50'}`}>Paste Timetable</button>
               {detectedTrains.length > 0 && (
                 <button type="button" onClick={() => setActiveTab('REVIEW')} className={`flex-1 py-3 text-[10px] font-black uppercase tracking-widest transition-all ${activeTab === 'REVIEW' ? 'text-amber-600 border-b-2 border-amber-600 bg-amber-50/20' : 'text-slate-400 hover:bg-slate-50'}`}>Review Results</button>
               )}
@@ -816,7 +815,6 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                       </button>
                       <div className="flex gap-2 w-full max-w-[240px]">
                         <button type="button" onClick={async () => { if (fileInputRef.current?.files && fileInputRef.current.files.length > 0) { await processLocalExtract(fileInputRef.current.files); } else fileInputRef.current?.click(); }} className="flex-1 px-4 py-3 bg-slate-100 text-slate-700 font-black text-[9px] uppercase tracking-widest rounded-2xl shadow-sm hover:bg-slate-200 transition-all active:scale-95">Offline Mode</button>
-                        <button type="button" onClick={() => setActiveTab('IMPORT')} className="flex-1 px-4 py-3 bg-slate-100 text-slate-700 font-black text-[9px] uppercase tracking-widest rounded-2xl shadow-sm hover:bg-slate-200 transition-all active:scale-95">Paste Text</button>
                       </div>
                     </div>
                     <input type="file" ref={fileInputRef} multiple className="hidden" accept=".pdf,image/*" onChange={e => { if (e.target.files && e.target.files.length > 0) processFiles(e.target.files); }} />
@@ -836,24 +834,16 @@ const AddTrainModal: React.FC<AddTrainModalProps> = ({ isOpen, onClose, onAdd, o
                     onChange={e => setBulkText(e.target.value)}
                     placeholder="Paste messy text copied from PDF or websites here... (e.g. Train 12623, MAS 23:00, TVC 11:00)"
                   />
-                  <div className="flex gap-3">
+                  <div className="flex gap-2">
                     <button
                       type="button"
                       onClick={handleTextImport}
-                      className="flex-[2] flex items-center justify-center gap-2 bg-gradient-to-r from-indigo-600 to-indigo-700 text-white text-[11px] font-black py-4 rounded-2xl shadow-lg hover:shadow-indigo-200 transition-all active:scale-95"
+                      className="flex-1 bg-indigo-600 text-white text-[11px] font-black py-3 rounded-xl uppercase hover:bg-indigo-700 transition-all active:scale-95"
                     >
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
                       Parse Text
                     </button>
-                    <button
-                      type="button"
-                      onClick={handleBulkImport}
-                      className="flex-1 bg-slate-900 text-white text-[11px] font-black py-4 rounded-2xl uppercase hover:bg-black transition-all active:scale-95 border border-slate-800"
-                    >
-                      Classic Parse
-                    </button>
                   </div>
-                  <p className="text-[9px] text-center text-slate-400 font-bold uppercase tracking-widest pt-2">Tip: Copy the whole table from India Rail Info & paste here</p>
+                  <p className="text-[9px] text-center text-slate-400 font-bold uppercase tracking-widest pt-2">Tip: Paste a timetable from any source.</p>
                 </div>
               ) : activeTab === 'REVIEW' ? (
                 <div className="space-y-3">
