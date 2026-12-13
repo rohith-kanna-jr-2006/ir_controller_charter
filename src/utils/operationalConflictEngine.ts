@@ -123,6 +123,16 @@ function visitOrder(a: NormalizedTrain, b: NormalizedTrain): -1 | 0 | 1 {
   return aOrder === bOrder ? 1 : -1;
 }
 
+export interface OperationalConflictDiagnostics {
+  totalCandidates: number;
+  confirmedCrossings: number;
+  confirmedOvertakes: number;
+  unconfirmedStationInteractions: number;
+  unconfirmedSectionInteractions: number;
+  rejectedCandidates: Array<{ key: string; reason: string }>;
+  finalDeduplicatedEventCount: number;
+}
+
 /**
  * Station-aware operational conflict detection — independent of chart pixels.
  *
@@ -149,7 +159,15 @@ function visitOrder(a: NormalizedTrain, b: NormalizedTrain): -1 | 0 | 1 {
  * Duplicates: one record per (pair, type, location).
  */
 export function detectOperationalConflicts(trains: TrainPath[]): OperationalConflict[] {
-  const norm = trains.map(normalizeTrain).filter(t => t.stops.length >= 2);
+  return detectOperationalConflictsDetailed(trains).events;
+}
+
+/** Same as detectOperationalConflicts, plus diagnostics (candidate/rejection/dedup counts). */
+export function detectOperationalConflictsDetailed(trains: TrainPath[]): {
+  events: OperationalConflict[];
+  diagnostics: OperationalConflictDiagnostics;
+} {
+  const norm = trains.map(normalizeTrain); // Keep all trains; filter below is >= 1 to match chart pipeline invariant
   const events: OperationalConflict[] = [];
 
   for (let i = 0; i < norm.length; i++) {
@@ -215,8 +233,22 @@ export function detectOperationalConflicts(trains: TrainPath[]): OperationalConf
             });
           }
           // Later-arriver departs later or simultaneously: no passing evidence — suppressed.
+        } else if (relDir === 0) {
+          // Direction undetermined (e.g., < 2 shared stations), but they overlap at this station.
+          // We cannot classify as Crossing or Overtaking definitively without route context,
+          // but suppressing it hides real operational conflicts.
+          // Report as UNCONFIRMED to ensure visibility, allowing operators to investigate.
+          events.push({
+            type: 'UNCONFIRMED',
+            train1: label(a),
+            train2: label(b),
+            location: `${as.stationName} (${as.stationCode})`,
+            time: new Date(overlapStart),
+            direction: 'Unknown',
+            reason: `Trains overlap at ${as.stationName} (${as.stationCode}), but direction could not be determined (insufficient shared stations for route comparison). Manual verification recommended.`,
+            confirmed: false,
+          });
         }
-        // relDir === 0: direction undetermined — deliberately NOT reported
       }
 
       // ---- Section-level detection (consecutive station pairs) ----
@@ -306,8 +338,23 @@ export function detectOperationalConflicts(trains: TrainPath[]): OperationalConf
                 confirmed: false,
               });
             }
+          } else if (relDir === 0) {
+            // Direction undetermined (< 2 shared stations), but they share a section
+            // with overlapping travel windows. Report as UNCONFIRMED — operators
+            // can investigate the trajectory evidence manually.
+            events.push({
+              type: 'UNCONFIRMED',
+              train1: label(a),
+              train2: label(b),
+              location: sectionLabel,
+              time: winStart,
+              windowStart: winStart,
+              windowEnd: winEnd,
+              direction: 'Unknown',
+              reason: `Both trains traverse the ${ap1.stationCode}-${ap2.stationCode} section in overlapping travel windows, but direction could not be determined (insufficient shared stations for route comparison). Manual verification recommended.`,
+              confirmed: false,
+            });
           }
-          // relDir === 0: undetermined — suppressed
         }
       }
     }
@@ -315,9 +362,34 @@ export function detectOperationalConflicts(trains: TrainPath[]): OperationalConf
 
   // De-duplicate: one record per (pair, type, location)
   const seen = new Map<string, OperationalConflict>();
+  const rejected: Array<{key: string; reason: string}> = [];
   for (const e of events) {
     const key = `${[e.train1, e.train2].sort().join('|')}|${e.type}|${e.location}`;
-    if (!seen.has(key)) seen.set(key, e);
+    if (!seen.has(key)) {
+      seen.set(key, e);
+    } else {
+      rejected.push({ key, reason: 'Duplicate (same train pair, type, location)' });
+    }
   }
-  return Array.from(seen.values()).sort((x, y) => x.time.getTime() - y.time.getTime());
+  const finalEvents = Array.from(seen.values()).sort((x, y) => x.time.getTime() - y.time.getTime());
+
+  // Diagnostics
+  const totalCandidates = events.length;
+  const confirmedCrossings = finalEvents.filter(e => e.type === 'CROSSING' || e.type === 'SECTION_CROSSING').length;
+  const confirmedOvertakes = finalEvents.filter(e => e.type === 'OVERTAKING' || e.type === 'SECTION_OVERTAKING').length;
+  const unconfirmedStation = finalEvents.filter(e => e.type === 'UNCONFIRMED' && !e.location.startsWith('Between')).length;
+  const unconfirmedSection = finalEvents.filter(e => e.type === 'UNCONFIRMED' && e.location.startsWith('Between')).length;
+
+  return {
+    events: finalEvents,
+    diagnostics: {
+      totalCandidates,
+      confirmedCrossings,
+      confirmedOvertakes,
+      unconfirmedStationInteractions: unconfirmedStation,
+      unconfirmedSectionInteractions: unconfirmedSection,
+      rejectedCandidates: rejected,
+      finalDeduplicatedEventCount: finalEvents.length,
+    },
+  };
 }

@@ -1,4 +1,4 @@
-import { detectOperationalConflicts, OperationalConflict } from './operationalConflictEngine';
+import { detectOperationalConflicts, detectOperationalConflictsDetailed, OperationalConflict } from './operationalConflictEngine';
 import { TrainPath } from '../../types';
 
 console.log("=== RUNNING RIGOROUS OPERATIONAL CONFLICT TESTS ===\n");
@@ -353,6 +353,213 @@ const ev11 = findEvent(res11, 'SECTION_OVERTAKING', 'Between');
 assert("Test 11a: SECTION_OVERTAKING detected", !!ev11, ev11 ? undefined : `Found: ${JSON.stringify(res11.map(e=>e.type))}`);
 assert("Test 11b: Event is confirmed", ev11?.confirmed === true);
 assert("Test 11c: Section overtake exposes overlap window", !!ev11?.windowStart && !!ev11?.windowEnd && ev11.windowStart.getTime() <= ev11.windowEnd.getTime());
+
+// ============================================================================
+// NEW TESTS 12-19: Section/Station unknown direction, dedup, rejection, normalization
+// ============================================================================
+console.log("\n--- TEST 12: Station-Level Unknown Direction ---");
+const t12_a = createTestTrain('12121', 'Train A', [
+  { code: 'A', name: 'Alpha', arrH: 8, arrM: 0, depH: 8, depM: 20, seq: 1 },
+  { code: 'B', name: 'Beta', arrH: 9, arrM: 0, depH: 9, depM: 10, seq: 2 },
+  { code: 'C', name: 'Charlie', arrH: 10, arrM: 0, depH: 10, depM: 20, seq: 3 }
+]);
+const t12_b = createTestTrain('22222', 'Train B', [
+  { code: 'A', name: 'Alpha', arrH: 8, arrM: 5, depH: 8, depM: 25, seq: 1 },
+  { code: 'D', name: 'Delta', arrH: 10, arrM: 10, depH: 10, depM: 20, seq: 2 }
+  // Only 1 shared station: A. relDir = 0 (fewer than 2 shared stations).
+]);
+const res12 = detectOperationalConflicts([t12_a, t12_b]);
+const unconf12 = res12.filter(e => e.type === 'UNCONFIRMED');
+assert("Test 12a: UNCONFIRMED event at station level (relDir=0)", unconf12.length >= 1, `Found ${res12.length} events: ${res12.map(e=>e.type).join(', ')}`);
+const firstUnconf = unconf12[0];
+assert("Test 12b: confirmed is false", firstUnconf?.confirmed === false);
+assert("Test 12c: direction is Unknown", firstUnconf?.direction === 'Unknown');
+assert("Test 12d: location includes station name", firstUnconf?.location?.includes('Alpha') || firstUnconf?.location?.includes('Beta'));
+assert("Test 12e: reason mentions insufficient shared stations",
+  firstUnconf?.reason?.includes('insufficient shared stations'));
+
+// TEST 13: Section-Level Unknown Direction
+console.log("\n--- TEST 13: Section-Level Unknown Direction ---");
+// 13a: same-pair overlap WITHOUT passing order (later-entrant also exits
+// later, relDir=+1) -> UNCONFIRMED section candidate, not an overtake.
+const t13a_a = createTestTrain('A1', 'Section A1', [
+  { code: 'M', name: 'Mike', arrH: 8, arrM: 0, depH: 8, depM: 20, seq: 1 },
+  { code: 'N', name: 'Nov', arrH: 9, arrM: 0, depH: 9, depM: 10, seq: 2 }
+]);
+const t13a_b = createTestTrain('B1', 'Section B1', [
+  { code: 'M', name: 'Mike', arrH: 8, arrM: 10, depH: 8, depM: 30, seq: 1 },
+  { code: 'N', name: 'Nov', arrH: 9, arrM: 15, depH: 9, depM: 35, seq: 2 }
+]);
+const res13a = detectOperationalConflicts([t13a_a, t13a_b]);
+const unconf13 = res13a.filter(e => e.type === 'UNCONFIRMED' && e.location.includes('Between'));
+assert("Test 13a: UNCONFIRMED section candidate when no passing order established", unconf13.length >= 1, `Found ${res13a.length} events: ${res13a.map(e=>e.type).join(', ')}`);
+if (unconf13.length > 0) {
+  assert("Test 13b: confirmed is false for UNCONFIRMED section", unconf13[0]?.confirmed === false);
+  assert("Test 13c: section location starts with 'Between'", unconf13[0]?.location?.startsWith('Between'));
+  assert("Test 13d: windowStart/windowEnd present on UNCONFIRMED section", !!unconf13[0]?.windowStart && !!unconf13[0]?.windowEnd);
+}
+// No OVERTAKING may be claimed from this pair (later-entrant exits later).
+assert("Test 13e: no OVERTAKING claimed without passing order", res13a.every(e => e.type !== 'OVERTAKING' && e.type !== 'SECTION_OVERTAKING'));
+
+// 13f: true relDir=0 at section level — trains share a section overlap with
+// < 2 shared stations for route comparison. Under the current visitOrder
+// semantics a same-pair section match always implies >= 2 shared stations, so
+// this asserts the negative: no fabricated section event for pairs that share
+// only one station with no common consecutive pair.
+const t13f_a = createTestTrain('A1', 'Shared1 A', [
+  { code: 'M', name: 'Mike', arrH: 8, arrM: 0, depH: 8, depM: 40, seq: 1 },
+  { code: 'N', name: 'Nov', arrH: 9, arrM: 0, depH: 9, depM: 20, seq: 2 }
+]);
+const t13f_b = createTestTrain('B1', 'Shared1 B', [
+  { code: 'M', name: 'Mike', arrH: 8, arrM: 10, depH: 8, depM: 50, seq: 1 },
+  { code: 'P', name: 'Paul', arrH: 9, arrM: 10, depH: 9, depM: 30, seq: 2 }
+]);
+const res13f = detectOperationalConflicts([t13f_a, t13f_b]);
+assert("Test 13f: no fabricated section event when only one station is shared", res13f.filter(e => e.location.startsWith('Between')).length === 0, `Found: ${res13f.map(e=>e.type + ':' + e.location).join(', ')}`);
+
+// TEST 14: Confirmed CROSSING (unchanged)
+console.log("\n--- TEST 14: Confirmed CROSSING (unchanged) ---");
+const t14_a = createTestTrain('14141', 'Cross A', [
+  { code: 'R', name: 'Rome', arrH: 8, arrM: 0, depH: 8, depM: 30, seq: 1 },
+  { code: 'S', name: 'Springfield', arrH: 9, arrM: 0, depH: 9, depM: 15, seq: 2 }
+]);
+const t14_b = createTestTrain('24242', 'Cross B', [
+  { code: 'S', name: 'Springfield', arrH: 8, arrM: 10, depH: 8, depM: 40, seq: 1 },
+  { code: 'R', name: 'Rome', arrH: 8, arrM: 20, depH: 8, depM: 50, seq: 2 }
+]);
+const res14 = detectOperationalConflicts([t14_a, t14_b]);
+const crossing14 = res14.find(e => e.type === 'CROSSING' || e.type.includes('CROSSING'));
+assert("Test 14a: Confirmed CROSSING unchanged", !!crossing14 && crossing14?.confirmed === true);
+
+// TEST 15: Confirmed OVERTAKING (unchanged)
+console.log("\n--- TEST 15: Confirmed OVERTAKING (unchanged) ---");
+// Train A arrives first, Train B arrives later but departs earlier → B overtakes A
+const t15_a = createTestTrain('15151', 'Overtake A', [
+  { code: 'K', name: 'King', arrH: 8, arrM: 0, depH: 8, depM: 30, seq: 1 },
+  { code: 'L', name: 'London', arrH: 9, arrM: 0, depH: 9, depM: 30, seq: 2 }
+]);
+const t15_b = createTestTrain('25252', 'Overtake B', [
+  { code: 'K', name: 'King', arrH: 8, arrM: 15, depH: 8, depM: 20, seq: 1 }, // Arrives later, departs earlier
+  { code: 'L', name: 'London', arrH: 9, arrM: 15, depH: 9, depM: 20, seq: 2 } // Arrives later, departs earlier
+]);
+const res15 = detectOperationalConflicts([t15_a, t15_b]);
+const overtake15 = res15.find(e => e.type === 'OVERTAKING' || e.type.includes('OVERTAKING'));
+assert("Test 15a: Confirmed OVERTAKING unchanged", !!overtake15 && overtake15?.confirmed === true);
+
+// TEST 15b: Multiple unconfirmed candidates + more than two valid events
+console.log("\n--- TEST 15b: Multiple Unconfirmed Candidates & >2 Events ---");
+// Three trains: A & B share 1 station (relDir=0), C & B share 1 station (relDir=0).
+// Two distinct UNCONFIRMED station candidates, plus one confirmed crossing = 3 events.
+const t15b_a = createTestTrain('AAA', 'Multi A', [
+  { code: 'S', name: 'Sara', arrH: 8, arrM: 0, depH: 8, depM: 30, seq: 1 },
+  { code: 'T', name: 'Tara', arrH: 9, arrM: 0, depH: 9, depM: 10, seq: 2 }
+]);
+const t15b_b = createTestTrain('BBB', 'Multi B', [
+  { code: 'S', name: 'Sara', arrH: 8, arrM: 10, depH: 8, depM: 40, seq: 1 },
+  { code: 'U', name: 'Uma', arrH: 9, arrM: 30, depH: 9, depM: 50, seq: 2 }
+]);
+const t15b_c = createTestTrain('CCC', 'Multi C', [
+  { code: 'S', name: 'Sara', arrH: 8, arrM: 5, depH: 8, depM: 35, seq: 1 },
+  { code: 'V', name: 'Vira', arrH: 9, arrM: 45, depH: 9, depM: 55, seq: 2 }
+]);
+const res15b = detectOperationalConflicts([t15b_a, t15b_b, t15b_c]);
+const unconf15b = res15b.filter(e => e.type === 'UNCONFIRMED');
+assert("Test 15b-a: multiple UNCONFIRMED candidates (>= 2)", unconf15b.length >= 2, `Found ${unconf15b.length} unconfirmed: ${unconf15b.map(e=>e.train1 + ' vs ' + e.train2).join(', ')}`);
+assert("Test 15b-b: distinct pairs stay separate events", new Set(unconf15b.map(e => [e.train1, e.train2].sort().join('|'))).size === unconf15b.length);
+assert("Test 15b-c: more than two total valid events", res15b.length > 2, `Found ${res15b.length}`);
+
+// TEST 16: Deduplication
+console.log("\n--- TEST 16: Deduplication — No Repeated Events ---");
+const t16_a = createTestTrain('A1', 'Dedup A', [
+  { code: 'M', name: 'Mike', arrH: 8, arrM: 0, depH: 8, depM: 20, seq: 1 },
+  { code: 'N', name: 'Nov', arrH: 9, arrM: 0, depH: 9, depM: 10, seq: 2 }
+]);
+const t16_b = createTestTrain('B1', 'Dedup B', [
+  { code: 'M', name: 'Mike', arrH: 8, arrM: 5, depH: 8, depM: 25, seq: 1 },
+  { code: 'N', name: 'Nov', arrH: 9, arrM: 5, depH: 9, depM: 15, seq: 2 }
+]);
+const res16 = detectOperationalConflicts([t16_a, t16_b]);
+const uniqKeys = new Set(res16.map(e => `${e.train1}|${e.train2}|${e.location}`));
+assert("Test 16a: No duplicate (train1,train2,location) entries", uniqKeys.size === res16.length, `Found ${res16.length} events with ${uniqKeys.size} unique keys`);
+
+// TEST 17: Insufficient temporal overlap → rejected
+console.log("\n--- TEST 17: Insufficient Temporal Overlap ---");
+const t17_a = createTestTrain('A1', 'Early A', [
+  { code: 'X', name: 'Xray', arrH: 8, arrM: 0, depH: 8, depM: 10, seq: 1 },
+  { code: 'Y', name: 'Yankee', arrH: 9, arrM: 0, depH: 9, depM: 10, seq: 2 }
+]);
+const t17_b = createTestTrain('B1', 'Late B', [
+  { code: 'X', name: 'Xray', arrH: 14, arrM: 0, depH: 14, depM: 20, seq: 1 },
+  { code: 'Y', name: 'Yankee', arrH: 15, arrM: 0, depH: 15, depM: 30, seq: 2 }
+]);
+const res17 = detectOperationalConflicts([t17_a, t17_b]);
+assert("Test 17a: No events with insufficient temporal overlap", res17.length === 0, `Found ${res17.length} events`);
+
+// TEST 18: Insufficient spatial evidence → rejected
+console.log("\n--- TEST 18: Insufficient Spatial Evidence ---");
+const t18_a = createTestTrain('A1', 'Train A', [
+  { code: 'X', name: 'Xray', arrH: 8, arrM: 0, depH: 8, depM: 20, seq: 1 },
+  { code: 'Y', name: 'Yankee', arrH: 9, arrM: 0, depH: 9, depM: 10, seq: 2 }
+]);
+const t18_b = createTestTrain('B1', 'Train B', [
+  { code: 'Z', name: 'Zulu', arrH: 8, arrM: 0, depH: 8, depM: 20, seq: 1 },
+  { code: 'W', name: 'Whiskey', arrH: 9, arrM: 0, depH: 9, depM: 20, seq: 2 }
+]);
+const res18 = detectOperationalConflicts([t18_a, t18_b]);
+assert("Test 18a: No false conflicts with no shared stations", res18.length === 0, `Found ${res18.length} events`);
+
+// TEST 19: Date normalization / Midnight cases preserved
+console.log("\n--- TEST 19: Date Normalization / Midnight Cases (preserved) ---");
+const t19_a = createTestTrain('A1', 'Mid A', [
+  { code: 'N', name: 'North', arrH: 23, arrM: 0, depH: 23, depM: 30, seq: 1 },
+  { code: 'S', name: 'South', arrH: 0, arrM: 30, depH: 1, depM: 0, seq: 2 }
+]);
+const t19_b = createTestTrain('B1', 'Mid B', [
+  { code: 'S', name: 'South', arrH: 0, arrM: 0, depH: 0, depM: 45, seq: 1 },
+  { code: 'N', name: 'North', arrH: 1, arrM: 0, depH: 1, depM: 30, seq: 2 }
+]);
+const res19 = detectOperationalConflicts([t19_a, t19_b]);
+assert("Test 19a: Events still produced in midnight scenario", res19.length > 0, `Found ${res19.length} events`);
+
+// ============================================================================
+// TEST 20: Diagnostics
+// ============================================================================
+console.log("\n--- TEST 20: Diagnostics ---");
+const diagInput = [t14_a, t14_b, t15_a, t15_b, t13a_a, t13a_b];
+const { events: diagEvents, diagnostics } = detectOperationalConflictsDetailed(diagInput);
+assert("Test 20a: totalCandidates >= finalDeduplicatedEventCount", diagnostics.totalCandidates >= diagnostics.finalDeduplicatedEventCount, `candidates=${diagnostics.totalCandidates} final=${diagnostics.finalDeduplicatedEventCount}`);
+assert("Test 20b: final count matches events array", diagnostics.finalDeduplicatedEventCount === diagEvents.length);
+assert("Test 20c: confirmed crossings counted (>= 1)", diagnostics.confirmedCrossings >= 1, `got ${diagnostics.confirmedCrossings}`);
+assert("Test 20d: confirmed overtakes counted (>= 1)", diagnostics.confirmedOvertakes >= 1, `got ${diagnostics.confirmedOvertakes}`);
+assert("Test 20e: unconfirmed section interactions counted (>= 1)", diagnostics.unconfirmedSectionInteractions >= 1, `got ${diagnostics.unconfirmedSectionInteractions}`);
+assert("Test 20f: each rejection carries a reason", diagnostics.rejectedCandidates.every(r => typeof r.reason === 'string' && r.reason.length > 0));
+assert("Test 20g: counts reconcile", diagnostics.confirmedCrossings + diagnostics.confirmedOvertakes + diagnostics.unconfirmedStationInteractions + diagnostics.unconfirmedSectionInteractions === diagnostics.finalDeduplicatedEventCount,
+  `x=${diagnostics.confirmedCrossings} o=${diagnostics.confirmedOvertakes} us=${diagnostics.unconfirmedStationInteractions} uS=${diagnostics.unconfirmedSectionInteractions} final=${diagnostics.finalDeduplicatedEventCount}`);
+
+// ============================================================================
+// TEST 21: Station & section representations are not duplicated
+// ============================================================================
+console.log("\n--- TEST 21: No Duplicated Station/Section Representations ---");
+// A confirmed station crossing and a confirmed section crossing can both be
+// justified for the same pair when they occur at DIFFERENT locations.
+// The engine must not emit the SAME event twice (same pair+type+location).
+const t21_a = createTestTrain('T21A', 'T21 A', [
+  { code: 'Q', name: 'Qube', arrH: 7, arrM: 0, depH: 7, depM: 10, seq: 1 },
+  { code: 'R', name: 'Rock', arrH: 8, arrM: 0, depH: 8, depM: 30, seq: 2 }
+]);
+const t21_b = createTestTrain('T21B', 'T21 B', [
+  { code: 'R', name: 'Rock', arrH: 7, arrM: 20, depH: 8, depM: 10, seq: 1 },
+  { code: 'Q', name: 'Qube', arrH: 8, arrM: 40, depH: 8, depM: 50, seq: 2 }
+]);
+const res21 = detectOperationalConflicts([t21_a, t21_b]);
+const keySet = new Set(res21.map(e => `${e.type}|${e.location}`));
+assert("Test 21a: no pair+type+location duplicates", keySet.size === res21.length, `events=${res21.length} unique=${keySet.size}`);
+// Station crossing at Rock is distinct from section crossing Q-R (different location) —
+// verify that when both are present, they are separate locations.
+const rockStation = res21.filter(e => e.location.includes('Rock (R)'));
+const qSection = res21.filter(e => e.location.includes('Between'));
+assert("Test 21b: station & section events carry distinct locations",
+  rockStation.every(e => !qSection.some(s => s.location === e.location)));
 
 // ============================================================================
 // SUMMARY

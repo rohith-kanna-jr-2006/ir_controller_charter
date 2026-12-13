@@ -11,6 +11,7 @@ import HandoverPanel from './src/components/HandoverPanel';
 import { authService, AuthUser } from './src/services/auth';
 import { detectConflicts, Conflict } from './src/utils/conflictEngine';
 import { detectOperationalConflicts } from './src/utils/operationalConflictEngine';
+import { prepareGraphTrajectories, getChartTrajectoriesForDetection } from './src/utils/graphDataPipeline';
 
 type ViewMode = 'HOME' | 'CHART' | 'TRAINS';
 
@@ -282,8 +283,9 @@ const App: React.FC = () => {
 
     // Use the operational conflict engine (schedule-based, not pixel-based).
     // This correctly handles date-basis, midnight journeys, and station-code matching.
-    const activeTrains = filteredTrainsForChart.filter(t => !hiddenTrains.has(t.id));
-    const operationalConflicts = detectOperationalConflicts([selectedTrain, ...activeTrains]);
+    const graphData = prepareGraphTrajectories(filteredTrainsForChart.filter(t => !hiddenTrains.has(t.id)), displayStations, config);
+    const activeTrains = getChartTrajectoriesForDetection(graphData);
+    const operationalConflicts = detectOperationalConflicts(activeTrains);
 
     // Map engine output to the report template shape.
     const uniqueConflicts = operationalConflicts
